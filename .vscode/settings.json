@@ -1,0 +1,7 @@
+{
+  "java.jdt.ls.java.home": "C:\\Users\\Jun Nurain\\AppData\\Local\\jdks\\jdk-25.0.2",
+  "terminal.integrated.env.windows": {
+    "JAVA_HOME": "C:\\Users\\Jun Nurain\\AppData\\Local\\jdks\\jdk-25.0.2",
+    "PATH": "C:\\Users\\Jun Nurain\\AppData\\Local\\jdks\\jdk-25.0.2\\bin;${env:PATH}"
+  }
+}
