@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Dashboard</title>
+</head>
+<body>
+<main>
+    <h1>Dashboard</h1>
+    <p>Signed in as <span th:text="${email}"></span></p>
+    <section>
+        <h2>Active organization</h2>
+        <p th:if="${activeTenant == null}">No organization selected.</p>
+        <p th:if="${activeTenant != null}" th:text="${activeTenant.name}"></p>
+    </section>
+    <section th:if="${!availableTenants.isEmpty()}">
+        <h2>Select an organization</h2>
+        <form th:action="@{/tenant/select}" method="post">
+            <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+            <label for="tenantId">Organization</label>
+            <select id="tenantId" name="tenantId" required>
+                <option value="" disabled selected>Select an organization</option>
+                <option th:each="tenant : ${availableTenants}"
+                        th:value="${tenant.id}"
+                        th:text="${tenant.name}"></option>
+            </select>
+            <button type="submit">Select</button>
+        </form>
+    </section>
+    <form th:action="@{/logout}" method="post">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <button type="submit">Sign out</button>
+    </form>
+</main>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Create account</title>
+</head>
+<body>
+<main>
+    <h1>Create account</h1>
+    <p th:if="${registrationError}" th:text="${registrationError}" role="alert"></p>
+    <form th:action="@{/register}" th:object="${registrationRequest}" method="post">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <div>
+            <label for="email">Email</label>
+            <input id="email" type="email" th:field="*{email}" autocomplete="email" required>
+            <p th:if="${#fields.hasErrors('email')}" th:errors="*{email}" role="alert"></p>
+        </div>
+        <div>
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" minlength="12" maxlength="72"
+                   autocomplete="new-password" required>
+            <p th:if="${#fields.hasErrors('password')}" th:errors="*{password}" role="alert"></p>
+        </div>
+        <div>
+            <label for="displayName">Display name</label>
+            <input id="displayName" type="text" th:field="*{displayName}" maxlength="200" required>
+            <p th:if="${#fields.hasErrors('displayName')}" th:errors="*{displayName}" role="alert"></p>
+        </div>
+        <div>
+            <label for="organizationName">Organization name</label>
+            <input id="organizationName" type="text" th:field="*{organizationName}" maxlength="200" required>
+            <p th:if="${#fields.hasErrors('organizationName')}" th:errors="*{organizationName}" role="alert"></p>
+        </div>
+        <div>
+            <label for="organizationSlug">Organization slug</label>
+            <input id="organizationSlug" type="text" th:field="*{organizationSlug}" maxlength="100" required>
+            <p th:if="${#fields.hasErrors('organizationSlug')}" th:errors="*{organizationSlug}" role="alert"></p>
+        </div>
+        <button type="submit">Register</button>
+    </form>
+    <p><a th:href="@{/login}">Sign in</a></p>
+</main>
+</body>
+</html>
