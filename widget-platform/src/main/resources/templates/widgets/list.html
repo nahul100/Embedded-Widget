@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Manage widgets</title>
+</head>
+<body>
+<main>
+    <h1>Widgets</h1>
+    <p><a th:href="@{/dashboard}">Dashboard</a></p>
+    <p th:if="${successMessage}" th:text="${successMessage}" role="status"></p>
+    <p><a th:href="@{/dashboard/widgets/new}">Create widget</a></p>
+    <p th:if="${widgets.isEmpty()}">No widgets in this organization yet.</p>
+    <table th:if="${!widgets.isEmpty()}">
+        <thead>
+        <tr>
+            <th>Name</th>
+            <th>Slug</th>
+            <th>Status</th>
+            <th>Version</th>
+            <th>Actions</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr th:each="widget : ${widgets}">
+            <td th:text="${widget.name}"></td>
+            <td th:text="${widget.slug}"></td>
+            <td th:text="${widget.status}"></td>
+            <td th:text="${widget.version}"></td>
+            <td>
+                <a th:href="@{/dashboard/widgets/{id}/edit(id=${widget.id})}">Edit</a>
+                <form th:if="${widget.status.name() == 'ACTIVE'}"
+                      th:action="@{/dashboard/widgets/{id}/status(id=${widget.id})}" method="post">
+                    <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+                    <input type="hidden" name="status" value="INACTIVE">
+                    <input type="hidden" name="version" th:value="${widget.version}">
+                    <button type="submit">Deactivate</button>
+                </form>
+                <form th:if="${widget.status.name() == 'INACTIVE'}"
+                      th:action="@{/dashboard/widgets/{id}/status(id=${widget.id})}" method="post">
+                    <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+                    <input type="hidden" name="status" value="ACTIVE">
+                    <input type="hidden" name="version" th:value="${widget.version}">
+                    <button type="submit">Activate</button>
+                </form>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+</main>
+</body>
+</html>

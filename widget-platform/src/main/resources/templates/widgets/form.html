@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title th:text="${editing} ? 'Edit widget' : 'Create widget'">Widget</title>
+</head>
+<body>
+<main>
+    <h1 th:text="${editing} ? 'Edit widget' : 'Create widget'">Widget</h1>
+    <p><a th:href="@{/dashboard/widgets}">Back to widgets</a></p>
+    <p th:if="${formError}" th:text="${formError}" role="alert"></p>
+    <form th:action="${editing} ? @{/dashboard/widgets/{id}(id=${widgetId})} : @{/dashboard/widgets}"
+          th:object="${widgetForm}" method="post">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <input th:if="${editing}" type="hidden" th:field="*{version}">
+        <div>
+            <label for="name">Name</label>
+            <input id="name" type="text" th:field="*{name}" maxlength="200" required>
+            <p th:if="${#fields.hasErrors('name')}" th:errors="*{name}" role="alert"></p>
+        </div>
+        <div>
+            <label for="slug">Slug</label>
+            <input id="slug" type="text" th:field="*{slug}" maxlength="100" required>
+            <p th:if="${#fields.hasErrors('slug')}" th:errors="*{slug}" role="alert"></p>
+        </div>
+        <div>
+            <label for="configurationJson">Configuration (JSON object)</label>
+            <textarea id="configurationJson" th:field="*{configurationJson}" rows="12" cols="80" required></textarea>
+            <p th:if="${#fields.hasErrors('configurationJson')}" th:errors="*{configurationJson}" role="alert"></p>
+        </div>
+        <button type="submit" th:text="${editing} ? 'Save changes' : 'Create widget'">Save</button>
+    </form>
+</main>
+</body>
+</html>
