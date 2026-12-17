@@ -8,6 +8,9 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 @Configuration
 public class SecurityConfig {
@@ -24,11 +27,29 @@ public class SecurityConfig {
     }
 
     @Bean
+    public CorsConfigurationSource corsConfigurationSource() {
+        CorsConfiguration publicWidgetCors = new CorsConfiguration();
+        publicWidgetCors.setAllowedOriginPatterns(java.util.List.of("*"));
+        publicWidgetCors.setAllowedMethods(java.util.List.of("GET", "OPTIONS"));
+        publicWidgetCors.setAllowedHeaders(java.util.List.of("Accept", "If-None-Match"));
+        publicWidgetCors.setExposedHeaders(java.util.List.of("ETag", "Cache-Control"));
+        publicWidgetCors.setAllowCredentials(false);
+        publicWidgetCors.setMaxAge(3600L);
+
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/public/v1/widgets/**", publicWidgetCors);
+        return source;
+    }
+
+    @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
+            .cors(cors -> cors.configurationSource(corsConfigurationSource()))
             .userDetailsService(userDetailsService)
             .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/public/v1/widgets/**").permitAll()
                 .requestMatchers(
+                    "/embed/widget.v1.js",
                     "/login",
                     "/register",
                     "/css/**",
@@ -37,7 +58,11 @@ public class SecurityConfig {
                     "/webjars/**",
                     "/favicon.ico"
                 ).permitAll()
-                .requestMatchers("/dashboard/**", "/api/owner/**").authenticated()
+                .requestMatchers(
+                    "/dashboard/**",
+                    "/api/owner/**",
+                    "/api/v1/widgets/**"
+                ).authenticated()
                 .anyRequest().authenticated()
             )
             .formLogin(form -> form
