@@ -30,8 +30,8 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration publicWidgetCors = new CorsConfiguration();
         publicWidgetCors.setAllowedOriginPatterns(java.util.List.of("*"));
-        publicWidgetCors.setAllowedMethods(java.util.List.of("GET", "OPTIONS"));
-        publicWidgetCors.setAllowedHeaders(java.util.List.of("Accept", "If-None-Match"));
+        publicWidgetCors.setAllowedMethods(java.util.List.of("GET", "POST", "OPTIONS"));
+        publicWidgetCors.setAllowedHeaders(java.util.List.of("Accept", "Content-Type", "If-None-Match", "Idempotency-Key"));
         publicWidgetCors.setExposedHeaders(java.util.List.of("ETag", "Cache-Control"));
         publicWidgetCors.setAllowCredentials(false);
         publicWidgetCors.setMaxAge(3600L);
@@ -45,6 +45,7 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
             .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+            .csrf(csrf -> csrf.ignoringRequestMatchers("/public/v1/widgets/*/submissions"))
             .userDetailsService(userDetailsService)
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/public/v1/widgets/**").permitAll()

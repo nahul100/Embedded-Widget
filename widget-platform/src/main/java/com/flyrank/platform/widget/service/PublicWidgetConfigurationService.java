@@ -43,10 +43,10 @@ public class PublicWidgetConfigurationService {
         return new PublicWidgetConfiguration(
                 widget.getPublicId(),
                 widget.getVersion(),
-                validateAndProject(widget.getConfiguration()));
+                validateStoredConfiguration(widget.getConfiguration()));
     }
 
-    private PublicWidgetConfigResponse validateAndProject(JsonNode configuration) {
+    public PublicWidgetConfigResponse validateStoredConfiguration(JsonNode configuration) {
         if (configuration == null || !configuration.isObject() || !hasOnlyKeys(configuration, ROOT_KEYS)) {
             throw new InvalidPublicWidgetConfigurationException();
         }
