@@ -45,7 +45,7 @@ public class SubmissionPersistenceService {
 
     @Transactional
     public SubmissionResult persist(UUID tenantId, UUID widgetId, String idempotencyKey, JsonNode payload) {
-        Widget widget = widgetRepository.findByTenant_IdAndIdAndStatus(tenantId, widgetId, WidgetStatus.ACTIVE)
+        Widget widget = widgetRepository.lockActiveByTenantAndId(tenantId, widgetId)
                 .orElseThrow(WidgetUnavailableException::new);
         JsonNode normalizedPayload = payloadValidator.validate(widget, payload);
         Tenant tenant = tenantRepository.getReferenceById(tenantId);

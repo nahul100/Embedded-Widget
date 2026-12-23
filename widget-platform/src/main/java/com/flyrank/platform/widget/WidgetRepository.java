@@ -4,10 +4,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.JpaRepository;
-
-import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface WidgetRepository extends JpaRepository<Widget, UUID> {
 
@@ -17,8 +16,14 @@ public interface WidgetRepository extends JpaRepository<Widget, UUID> {
 
     Optional<Widget> findByPublicIdAndStatus(UUID publicId, WidgetStatus status);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    Optional<Widget> findByTenant_IdAndIdAndStatus(UUID tenantId, UUID widgetId, WidgetStatus status);
+    @Query(value = """
+            SELECT * FROM widgets
+            WHERE tenant_id = :tenantId AND id = :widgetId AND status = 'active'
+            FOR UPDATE
+            """, nativeQuery = true)
+    Optional<Widget> lockActiveByTenantAndId(
+            @Param("tenantId") UUID tenantId,
+            @Param("widgetId") UUID widgetId);
 
     boolean existsByTenant_IdAndSlug(UUID tenantId, String slug);
 
