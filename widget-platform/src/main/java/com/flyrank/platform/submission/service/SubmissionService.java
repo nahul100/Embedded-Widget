@@ -65,16 +65,8 @@ public class SubmissionService {
         UUID tenantId = widget.getTenant().getId();
         UUID widgetId = widget.getId();
 
-        var existing = submissionRepository.findByTenant_IdAndWidget_IdAndIdempotencyKey(
-                tenantId, widgetId, normalizedKey);
-        if (existing.isPresent()) {
-            return existingResult(existing.get(), normalizedPayload);
-        }
-
         try {
-            return new SubmissionResult(
-                    persistenceService.persist(tenantId, widgetId, normalizedKey, normalizedPayload),
-                    false);
+            return persistenceService.persist(tenantId, widgetId, normalizedKey, payload);
         } catch (DataIntegrityViolationException exception) {
             if (!isIdempotencyConstraintViolation(exception)) {
                 throw exception;

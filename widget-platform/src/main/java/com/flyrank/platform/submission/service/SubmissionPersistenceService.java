@@ -25,6 +25,7 @@ public class SubmissionPersistenceService {
     private final NotificationOutboxRepository notificationOutboxRepository;
     private final TenantRepository tenantRepository;
     private final WidgetRepository widgetRepository;
+    private final SubmissionPayloadValidator payloadValidator;
     private final ObjectMapper objectMapper;
 
     public SubmissionPersistenceService(
@@ -32,28 +33,41 @@ public class SubmissionPersistenceService {
             NotificationOutboxRepository notificationOutboxRepository,
             TenantRepository tenantRepository,
             WidgetRepository widgetRepository,
+            SubmissionPayloadValidator payloadValidator,
             ObjectMapper objectMapper) {
         this.submissionRepository = submissionRepository;
         this.notificationOutboxRepository = notificationOutboxRepository;
         this.tenantRepository = tenantRepository;
         this.widgetRepository = widgetRepository;
+        this.payloadValidator = payloadValidator;
         this.objectMapper = objectMapper;
     }
 
     @Transactional
-    public Submission persist(UUID tenantId, UUID widgetId, String idempotencyKey, JsonNode payload) {
+    public SubmissionResult persist(UUID tenantId, UUID widgetId, String idempotencyKey, JsonNode payload) {
         Widget widget = widgetRepository.findByTenant_IdAndIdAndStatus(tenantId, widgetId, WidgetStatus.ACTIVE)
                 .orElseThrow(WidgetUnavailableException::new);
+        JsonNode normalizedPayload = payloadValidator.validate(widget, payload);
         Tenant tenant = tenantRepository.getReferenceById(tenantId);
 
+        Submission existing = submissionRepository
+                .findByTenant_IdAndWidget_IdAndIdempotencyKey(tenantId, widgetId, idempotencyKey)
+                .orElse(null);
+        if (existing != null) {
+            if (!existing.getPayload().equals(normalizedPayload)) {
+                throw new SubmissionConflictException();
+            }
+            return new SubmissionResult(existing, true);
+        }
+
         Submission submission = submissionRepository.saveAndFlush(
-                new Submission(tenant, widget, idempotencyKey, payload));
+                new Submission(tenant, widget, idempotencyKey, normalizedPayload));
 
         var eventPayload = objectMapper.createObjectNode();
         eventPayload.put("submissionId", submission.getId().toString());
         notificationOutboxRepository.saveAndFlush(
                 new NotificationOutbox(tenant, submission, "LEAD_SUBMITTED", eventPayload));
 
-        return submission;
+        return new SubmissionResult(submission, false);
     }
 }
