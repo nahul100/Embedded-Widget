@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AI lead analysis settings</title>
+</head>
+<body>
+<main>
+    <h1>AI lead analysis settings</h1>
+    <p th:if="${successMessage}" th:text="${successMessage}" role="status"></p>
+    <p th:if="${formError}" th:text="${formError}" role="alert"></p>
+    <form th:action="@{/dashboard/ai-settings}" th:object="${settingsForm}" method="post">
+        <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}">
+        <label>
+            <input type="checkbox" th:field="*{enabled}">
+            Enable AI lead analysis
+        </label>
+        <p th:if="${#fields.hasErrors('enabled')}" th:errors="*{enabled}" role="alert"></p>
+        <label for="monthlyBudgetUsd">Monthly budget (USD)</label>
+        <input id="monthlyBudgetUsd" type="number" min="0" max="999999.999999"
+               step="0.000001" th:field="*{monthlyBudgetUsd}" required>
+        <p th:if="${#fields.hasErrors('monthlyBudgetUsd')}"
+           th:errors="*{monthlyBudgetUsd}" role="alert"></p>
+        <button type="submit">Save settings</button>
+    </form>
+    <p><a th:href="@{/dashboard}">Back to dashboard</a></p>
+</main>
+</body>
+</html>

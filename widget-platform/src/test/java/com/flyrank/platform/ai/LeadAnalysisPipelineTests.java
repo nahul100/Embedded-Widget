@@ -1,0 +1,429 @@
+package com.flyrank.platform.ai;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import com.flyrank.platform.ai.analysis.ClaimedLeadAnalysis;
+import com.flyrank.platform.ai.analysis.LeadAnalysisClaimService;
+import com.flyrank.platform.ai.analysis.LeadAnalysisPreparationService;
+import com.flyrank.platform.ai.analysis.LeadAnalysisStatusService;
+import com.flyrank.platform.ai.analysis.LeadAnalysisWorker;
+import com.flyrank.platform.ai.analysis.PreparedLeadAnalysis;
+import com.flyrank.platform.ai.provider.AIProvider;
+import com.flyrank.platform.ai.provider.AIRequest;
+import com.flyrank.platform.ai.provider.AIResponse;
+import com.flyrank.platform.tenant.Tenant;
+import com.flyrank.platform.tenant.TenantRepository;
+import com.flyrank.platform.widget.Widget;
+import com.flyrank.platform.widget.WidgetRepository;
+
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest(properties = {
+        "app.ai.poll-interval-ms=3600000",
+        "app.ai.batch-size=1",
+        "app.ai.max-attempts=3",
+        "app.ai.retry-base-seconds=1",
+        "app.ai.retry-max-seconds=30",
+        "app.ai.pricing.input-usd-per-million=0.001",
+        "app.ai.pricing.output-usd-per-million=0.01",
+        "app.notifications.poll-interval-ms=3600000"
+})
+@AutoConfigureMockMvc
+class LeadAnalysisPipelineTests {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TenantRepository tenantRepository;
+
+    @Autowired
+    private WidgetRepository widgetRepository;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private LeadAnalysisWorker worker;
+
+    @Autowired
+    private LeadAnalysisClaimService claimService;
+
+    @Autowired
+    private LeadAnalysisPreparationService preparationService;
+
+    @Autowired
+    private LeadAnalysisStatusService statusService;
+
+    @MockitoBean
+    private AIProvider aiProvider;
+
+    private final List<UUID> tenantIds = new ArrayList<>();
+
+    @BeforeEach
+    void setProviderIdentity() {
+        when(aiProvider.providerName()).thenReturn("openai");
+        when(aiProvider.modelName()).thenReturn("gpt-test-model");
+    }
+
+    @AfterEach
+    void cleanUp() {
+        tenantRepository.deleteAllById(tenantIds);
+        tenantIds.clear();
+    }
+
+    @Test
+    void successfulAnalysisStoresValidatedResultAndUsage() throws Exception {
+        Tenant tenant = createTenant();
+        enableAi(tenant, "1.000000");
+        Widget widget = createWidget(tenant);
+        UUID submissionId = createSubmission(widget, "lead-success");
+        when(aiProvider.analyze(any(AIRequest.class))).thenAnswer(invocation -> {
+            AIRequest request = invocation.getArgument(0);
+            assertThat(request.enquiryText()).contains("Need an enterprise plan");
+            assertThat(request.enquiryText()).doesNotContain("ada@example.test", "Ada Lovelace");
+            return response(result("Support", "Purchase", "Potential enterprise customer", "HIGH"));
+        });
+
+        assertThat(analysisStatus(submissionId)).isEqualTo("PENDING");
+        worker.processAvailableJobs();
+
+        assertThat(analysisStatus(submissionId)).isEqualTo("COMPLETED");
+        assertThat(analysisResult(submissionId).get("priority").asString()).isEqualTo("HIGH");
+        assertThat(usageRows(submissionId)).isEqualTo(1);
+        assertThat(usageStatus(submissionId)).isEqualTo("SUCCEEDED");
+        verify(aiProvider).analyze(any(AIRequest.class));
+    }
+
+    @Test
+    void invalidAiOutputIsNotStoredAndAttemptIsRetried() throws Exception {
+        Tenant tenant = createTenant();
+        enableAi(tenant, "1.000000");
+        Widget widget = createWidget(tenant);
+        UUID submissionId = createSubmission(widget, "lead-invalid-output");
+        when(aiProvider.analyze(any(AIRequest.class)))
+                .thenReturn(response(resultMissingSummary()));
+
+        worker.processAvailableJobs();
+
+        assertThat(analysisStatus(submissionId)).isEqualTo("PENDING");
+        assertThat(analysisResult(submissionId)).isNull();
+        assertThat(usageRows(submissionId)).isEqualTo(1);
+        assertThat(usageStatus(submissionId)).isEqualTo("FAILED");
+
+        jdbcTemplate.update("""
+                UPDATE lead_analysis SET available_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
+                WHERE submission_id = ?
+                """, submissionId);
+        when(aiProvider.analyze(any(AIRequest.class)))
+                .thenReturn(response(result("Sales", "Purchase", "Asked about pricing", "MEDIUM")));
+        worker.processAvailableJobs();
+
+        assertThat(analysisStatus(submissionId)).isEqualTo("COMPLETED");
+        assertThat(usageRows(submissionId)).isEqualTo(2);
+    }
+
+    @Test
+    void providerFailureDoesNotFailPublicSubmissionAndRecordsAttempt() throws Exception {
+        Tenant tenant = createTenant();
+        enableAi(tenant, "1.000000");
+        Widget widget = createWidget(tenant);
+        when(aiProvider.analyze(any(AIRequest.class)))
+                .thenThrow(new IllegalStateException("simulated provider timeout"));
+
+        UUID submissionId = createSubmission(widget, "lead-provider-timeout");
+
+        assertThat(submissionId).isNotNull();
+        assertThat(analysisStatus(submissionId)).isEqualTo("PENDING");
+        worker.processAvailableJobs();
+        assertThat(analysisStatus(submissionId)).isEqualTo("PENDING");
+        assertThat(usageRows(submissionId)).isEqualTo(1);
+        assertThat(usageStatus(submissionId)).isEqualTo("FAILED");
+    }
+
+    @Test
+    void disabledAiOrMissingEnquirySkipsWithoutCallingProvider() throws Exception {
+        Tenant tenant = createTenant();
+        enableAi(tenant, "1.000000");
+        Widget widget = createWidget(tenant);
+        createSubmission(widget, "lead-no-enquiry");
+        jdbcTemplate.update("""
+                UPDATE submissions SET payload = ?::jsonb
+                WHERE widget_id = ?
+                """, "{\"name\":\"Ada Lovelace\",\"email\":\"ada@example.test\"}", widget.getId());
+
+        worker.processAvailableJobs();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM lead_analysis WHERE tenant_id = ?",
+                String.class,
+                tenant.getId())).isEqualTo("SKIPPED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM ai_usage WHERE tenant_id = ?",
+                Integer.class,
+                tenant.getId())).isZero();
+    }
+
+    @Test
+    void concurrentBudgetReservationsAllowOnlyOneJobWithinTenantBudget() throws Exception {
+        Tenant tenant = createTenant();
+        enableAi(tenant, "0.000006");
+        Widget widget = createWidget(tenant);
+        createSubmission(widget, "lead-budget-a");
+        createSubmission(widget, "lead-budget-b");
+        List<ClaimedLeadAnalysis> jobs = claimService.claimBatch();
+        List<ClaimedLeadAnalysis> otherBatch = claimService.claimBatch();
+        List<ClaimedLeadAnalysis> allJobs = new ArrayList<>(jobs);
+        allJobs.addAll(otherBatch);
+        assertThat(allJobs).hasSize(2);
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> prepareAfterBarrier(allJobs.get(0), ready, start));
+            var second = executor.submit(() -> prepareAfterBarrier(allJobs.get(1), ready, start));
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<Object> reservations = java.util.Arrays.asList(
+                    first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+            assertThat(reservations.stream().filter(value -> value != null)).hasSize(1);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM ai_usage WHERE tenant_id = ? AND status = 'PROCESSING'",
+                    Integer.class,
+                    tenant.getId())).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM lead_analysis WHERE tenant_id = ? AND status = 'SKIPPED'",
+                    Integer.class,
+                    tenant.getId())).isEqualTo(1);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentWorkersClaimDistinctJobsAndJobsStayTenantScoped() throws Exception {
+        Tenant firstTenant = createTenant();
+        Tenant secondTenant = createTenant();
+        enableAi(firstTenant, "1.000000");
+        enableAi(secondTenant, "1.000000");
+        createSubmission(createWidget(firstTenant), "lead-tenant-a");
+        createSubmission(createWidget(secondTenant), "lead-tenant-b");
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> claimAfterBarrier(ready, start));
+            var second = executor.submit(() -> claimAfterBarrier(ready, start));
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<ClaimedLeadAnalysis> claimed = new ArrayList<>();
+            claimed.addAll(first.get(10, TimeUnit.SECONDS));
+            claimed.addAll(second.get(10, TimeUnit.SECONDS));
+
+            assertThat(claimed).hasSize(2);
+            assertThat(claimed.stream().map(ClaimedLeadAnalysis::id).distinct()).hasSize(2);
+            assertThat(claimed.stream().map(ClaimedLeadAnalysis::tenantId).distinct()).hasSize(2);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void reclaimedJobFencesOffStaleWorkerAndReleasesStaleUsageReservation() throws Exception {
+        Tenant tenant = createTenant();
+        enableAi(tenant, "1.000000");
+        Widget widget = createWidget(tenant);
+        UUID submissionId = createSubmission(widget, "lead-stale-worker");
+
+        ClaimedLeadAnalysis staleJob = claimService.claimBatch().getFirst();
+        PreparedLeadAnalysis staleAttempt = preparationService.prepare(staleJob);
+        jdbcTemplate.update("""
+                UPDATE lead_analysis
+                SET processing_started_at = CURRENT_TIMESTAMP - INTERVAL '1 hour'
+                WHERE id = ?
+                """, staleJob.id());
+
+        ClaimedLeadAnalysis currentJob = claimService.claimBatch().getFirst();
+        PreparedLeadAnalysis currentAttempt = preparationService.prepare(currentJob);
+        statusService.complete(
+                staleAttempt,
+                objectMapper.readTree(result("Support", "Purchase", "Stale result", "HIGH")),
+                80,
+                40,
+                new java.math.BigDecimal("0.000001"));
+
+        assertThat(currentJob.attempts()).isEqualTo(staleJob.attempts() + 1);
+        assertThat(analysisStatus(submissionId)).isEqualTo("PROCESSING");
+        assertThat(analysisResult(submissionId)).isNull();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM ai_usage WHERE id = ?",
+                String.class,
+                staleAttempt.usageId())).isEqualTo("FAILED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM ai_usage WHERE id = ?",
+                String.class,
+                currentAttempt.usageId())).isEqualTo("PROCESSING");
+    }
+
+    private com.flyrank.platform.ai.analysis.PreparedLeadAnalysis prepareAfterBarrier(
+            ClaimedLeadAnalysis job,
+            CountDownLatch ready,
+            CountDownLatch start) throws Exception {
+        ready.countDown();
+        if (!start.await(5, TimeUnit.SECONDS)) {
+            throw new AssertionError("Timed out waiting to start concurrent budget reservations");
+        }
+        return preparationService.prepare(job);
+    }
+
+    private List<ClaimedLeadAnalysis> claimAfterBarrier(CountDownLatch ready, CountDownLatch start) throws Exception {
+        ready.countDown();
+        if (!start.await(5, TimeUnit.SECONDS)) {
+            throw new AssertionError("Timed out waiting to start concurrent worker claims");
+        }
+        return claimService.claimBatch();
+    }
+
+    private Tenant createTenant() {
+        String unique = UUID.randomUUID().toString();
+        Tenant tenant = tenantRepository.saveAndFlush(new Tenant("AI tenant " + unique, "ai-" + unique));
+        tenantIds.add(tenant.getId());
+        return tenant;
+    }
+
+    private void enableAi(Tenant tenant, String budget) {
+        jdbcTemplate.update("""
+                INSERT INTO tenant_ai_settings (tenant_id, enabled, monthly_budget_usd)
+                VALUES (?, TRUE, ?::numeric)
+                """, tenant.getId(), budget);
+    }
+
+    private Widget createWidget(Tenant tenant) throws Exception {
+        String unique = UUID.randomUUID().toString();
+        ObjectNode configuration = (ObjectNode) objectMapper.readTree("""
+                {
+                  "title":"Contact Us",
+                  "description":"Send us a message",
+                  "submitButtonLabel":"Send",
+                  "theme":{"primaryColor":"#2563eb","backgroundColor":"#ffffff","textColor":"#111827"},
+                  "fields":[
+                    {"name":"name","label":"Full Name","type":"text","required":true},
+                    {"name":"email","label":"Email","type":"email","required":true},
+                    {"name":"message","label":"Message","type":"textarea","required":true}
+                  ]
+                }
+                """);
+        UUID widgetId = jdbcTemplate.queryForObject(
+                "INSERT INTO widgets (tenant_id, name, slug, configuration) VALUES (?, ?, ?, ?::jsonb) RETURNING id",
+                UUID.class,
+                tenant.getId(),
+                "AI contact",
+                "ai-contact-" + unique,
+                configuration.toString());
+        return widgetRepository.findById(widgetId).orElseThrow();
+    }
+
+    private UUID createSubmission(Widget widget, String key) throws Exception {
+        MvcResult result = mockMvc.perform(post("/public/v1/widgets/{id}/submissions", widget.getPublicId())
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Ada Lovelace","email":"ada@example.test",
+                                 "message":"Need an enterprise plan; call me at +1 415 555 0133"}
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString())
+                .get("id").asString());
+    }
+
+    private String analysisStatus(UUID submissionId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT status FROM lead_analysis WHERE submission_id = ?",
+                String.class,
+                submissionId);
+    }
+
+    private tools.jackson.databind.JsonNode analysisResult(UUID submissionId) throws Exception {
+        String json = jdbcTemplate.queryForObject(
+                "SELECT analysis_result::text FROM lead_analysis WHERE submission_id = ?",
+                String.class,
+                submissionId);
+        return json == null ? null : objectMapper.readTree(json);
+    }
+
+    private int usageRows(UUID submissionId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM ai_usage WHERE submission_id = ?",
+                Integer.class,
+                submissionId);
+    }
+
+    private String usageStatus(UUID submissionId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT status FROM ai_usage WHERE submission_id = ? ORDER BY created_at DESC LIMIT 1",
+                String.class,
+                submissionId);
+    }
+
+    private AIResponse response(String json) throws Exception {
+        return new AIResponse(objectMapper.readTree(json), 80, 40);
+    }
+
+    private String result(String category, String intent, String summary, String priority) {
+        try {
+            return objectMapper.writeValueAsString(objectMapper.createObjectNode()
+                    .put("category", category)
+                    .put("intent", intent)
+                    .put("summary", summary)
+                    .put("priority", priority));
+        } catch (Exception exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private String resultMissingSummary() {
+        try {
+            return objectMapper.writeValueAsString(objectMapper.createObjectNode()
+                    .put("category", "Support")
+                    .put("intent", "Help")
+                    .put("priority", "HIGH"));
+        } catch (Exception exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+}

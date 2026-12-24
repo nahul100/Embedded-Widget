@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Lead submissions</title>
+</head>
+<body>
+<main>
+    <h1>Lead submissions and analysis</h1>
+    <p><a th:href="@{/dashboard/ai-settings}">AI settings</a></p>
+    <p th:if="${submissions.isEmpty()}">No submissions yet.</p>
+    <table th:if="${!submissions.isEmpty()}">
+        <thead>
+        <tr>
+            <th>Submitted</th>
+            <th>Analysis status</th>
+            <th>Category</th>
+            <th>Intent</th>
+            <th>Summary</th>
+            <th>Priority</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr th:each="lead : ${submissions}">
+            <td th:text="${lead.submittedAt}"></td>
+            <td th:text="${lead.status}"></td>
+            <td th:text="${lead.category}"></td>
+            <td th:text="${lead.intent}"></td>
+            <td th:text="${lead.summary}"></td>
+            <td th:text="${lead.priority}"></td>
+        </tr>
+        </tbody>
+    </table>
+    <p><a th:href="@{/dashboard}">Back to dashboard</a></p>
+</main>
+</body>
+</html>

@@ -7,6 +7,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.flyrank.platform.notification.NotificationOutbox;
 import com.flyrank.platform.notification.NotificationOutboxRepository;
+import com.flyrank.platform.ai.analysis.LeadAnalysisQueueService;
 import com.flyrank.platform.submission.Submission;
 import com.flyrank.platform.submission.SubmissionRepository;
 import com.flyrank.platform.tenant.Tenant;
@@ -26,6 +27,7 @@ public class SubmissionPersistenceService {
     private final TenantRepository tenantRepository;
     private final WidgetRepository widgetRepository;
     private final SubmissionPayloadValidator payloadValidator;
+    private final LeadAnalysisQueueService leadAnalysisQueueService;
     private final ObjectMapper objectMapper;
 
     public SubmissionPersistenceService(
@@ -34,12 +36,14 @@ public class SubmissionPersistenceService {
             TenantRepository tenantRepository,
             WidgetRepository widgetRepository,
             SubmissionPayloadValidator payloadValidator,
+            LeadAnalysisQueueService leadAnalysisQueueService,
             ObjectMapper objectMapper) {
         this.submissionRepository = submissionRepository;
         this.notificationOutboxRepository = notificationOutboxRepository;
         this.tenantRepository = tenantRepository;
         this.widgetRepository = widgetRepository;
         this.payloadValidator = payloadValidator;
+        this.leadAnalysisQueueService = leadAnalysisQueueService;
         this.objectMapper = objectMapper;
     }
 
@@ -67,6 +71,7 @@ public class SubmissionPersistenceService {
         eventPayload.put("submissionId", submission.getId().toString());
         notificationOutboxRepository.saveAndFlush(
                 new NotificationOutbox(tenant, submission, "LEAD_SUBMITTED", eventPayload));
+        leadAnalysisQueueService.enqueueIfEnabled(tenantId, submission.getId());
 
         return new SubmissionResult(submission, false);
     }
