@@ -27,6 +27,9 @@ public class Tenant {
     @Column(name = "slug", nullable = false, length = 100, unique = true)
     private String slug;
 
+    @Column(name = "notification_webhook_url", length = 2048)
+    private String notificationWebhookUrl;
+
     @Generated(event = EventType.INSERT)
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;
@@ -57,6 +60,14 @@ public class Tenant {
 
     public String getSlug() {
         return slug;
+    }
+
+    public String getNotificationWebhookUrl() {
+        return notificationWebhookUrl;
+    }
+
+    public void setNotificationWebhookUrl(String notificationWebhookUrl) {
+        this.notificationWebhookUrl = notificationWebhookUrl;
     }
 
     public void setSlug(String slug) {

@@ -3,12 +3,22 @@ package com.flyrank.platform.submission;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -16,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -23,13 +34,18 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.flyrank.platform.notification.NotificationOutbox;
+import com.flyrank.platform.notification.EmailNotificationProvider;
+import com.flyrank.platform.notification.NotificationOutboxClaimService;
 import com.flyrank.platform.notification.NotificationOutboxRepository;
+import com.flyrank.platform.notification.NotificationOutboxWorker;
+import com.flyrank.platform.notification.WebhookNotificationProvider;
 import com.flyrank.platform.submission.service.SubmissionPersistenceService;
 import com.flyrank.platform.tenant.Tenant;
 import com.flyrank.platform.tenant.TenantRepository;
@@ -47,7 +63,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
         "app.submissions.rate-limit.max-requests=3",
-        "app.submissions.rate-limit.window-seconds=60"
+        "app.submissions.rate-limit.window-seconds=60",
+        "app.notifications.poll-interval-ms=3600000"
 })
 @AutoConfigureMockMvc
 class PublicSubmissionApiTests {
@@ -68,6 +85,12 @@ class PublicSubmissionApiTests {
     private SubmissionPersistenceService submissionPersistenceService;
 
     @Autowired
+    private NotificationOutboxWorker notificationOutboxWorker;
+
+    @Autowired
+    private NotificationOutboxClaimService notificationOutboxClaimService;
+
+    @Autowired
     private NotificationOutboxRepository notificationOutboxRepository;
 
     @Autowired
@@ -82,7 +105,18 @@ class PublicSubmissionApiTests {
     @MockitoSpyBean
     private SubmissionPayloadValidator payloadValidatorSpy;
 
+    @MockitoBean
+    private EmailNotificationProvider emailProvider;
+
+    @MockitoBean
+    private WebhookNotificationProvider webhookProvider;
+
     private final List<UUID> tenantIds = new ArrayList<>();
+
+    @BeforeEach
+    void resetNotificationProviders() {
+        reset(emailProvider, webhookProvider);
+    }
 
     @AfterEach
     void cleanUp() {
@@ -108,6 +142,127 @@ class PublicSubmissionApiTests {
         assertThat(submission.getTenant().getId()).isEqualTo(widget.getTenant().getId());
         assertThat(submission.getWidget().getId()).isEqualTo(widget.getId());
         assertThat(notificationOutboxRepository.count()).isEqualTo(outboxCount + 1);
+    }
+
+    @Test
+    void workerDeliversLeadToOwnerEmailAndTenantWebhook() throws Exception {
+        Widget widget = createWidget();
+        String ownerEmail = createOwner(widget.getTenant());
+        String webhookUrl = "https://hooks.example.test/lead";
+        jdbcTemplate.update(
+                "UPDATE tenants SET notification_webhook_url = ? WHERE id = ?",
+                webhookUrl,
+                widget.getTenant().getId());
+        MvcResult result = submit(widget, "key-delivery-success", validPayload())
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID submissionId = responseSubmissionId(result);
+
+        notificationOutboxWorker.deliverAvailableEvents();
+
+        verify(emailProvider, atLeastOnce()).send(
+                org.mockito.ArgumentMatchers.argThat(recipients -> recipients.contains(ownerEmail)),
+                anyString(),
+                contains("Ada Lovelace"));
+        verify(webhookProvider, atLeastOnce()).deliver(
+                eq(URI.create(webhookUrl)),
+                anyString(),
+                contains("ada@example.test"));
+        var event = jdbcTemplate.queryForMap(
+                "SELECT status, attempts, sent_at FROM notification_outbox WHERE submission_id = ?",
+                submissionId);
+        assertThat(event.get("status")).isEqualTo("sent");
+        assertThat(event.get("attempts")).isEqualTo(1);
+        assertThat(event.get("sent_at")).isNotNull();
+    }
+
+    @Test
+    void failedDeliveryIsRetriedWithBoundedBackoffAndThenSent() throws Exception {
+        Widget widget = createWidget();
+        createOwner(widget.getTenant());
+        MvcResult result = submit(widget, "key-delivery-retry", validPayload())
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID submissionId = responseSubmissionId(result);
+        doThrow(new IllegalStateException("must not persist sensitive provider details"))
+                .when(emailProvider).send(anyList(), anyString(), anyString());
+
+        notificationOutboxWorker.deliverAvailableEvents();
+
+        var failedAttempt = jdbcTemplate.queryForMap(
+                "SELECT status, attempts, available_at, last_error FROM notification_outbox WHERE submission_id = ?",
+                submissionId);
+        assertThat(failedAttempt.get("status")).isEqualTo("pending");
+        assertThat(failedAttempt.get("attempts")).isEqualTo(1);
+        assertThat(failedAttempt.get("available_at")).isNotNull();
+        assertThat(failedAttempt.get("last_error")).isEqualTo("NotificationDeliveryException");
+        assertThat(failedAttempt.get("last_error").toString())
+                .doesNotContain("sensitive provider details");
+
+        jdbcTemplate.update(
+                "UPDATE notification_outbox SET available_at = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE submission_id = ?",
+                submissionId);
+        reset(emailProvider);
+        notificationOutboxWorker.deliverAvailableEvents();
+
+        var successfulRetry = jdbcTemplate.queryForMap(
+                "SELECT status, attempts, sent_at FROM notification_outbox WHERE submission_id = ?",
+                submissionId);
+        assertThat(successfulRetry.get("status")).isEqualTo("sent");
+        assertThat(successfulRetry.get("attempts")).isEqualTo(2);
+        assertThat(successfulRetry.get("sent_at")).isNotNull();
+    }
+
+    @Test
+    void oneFailedEventDoesNotStopDeliveryOfTheNextEvent() throws Exception {
+        Widget widget = createWidget();
+        createOwner(widget.getTenant());
+        submit(widget, "key-isolated-failure-a", validPayload()).andExpect(status().isCreated());
+        submit(widget, "key-isolated-failure-b", validPayload()).andExpect(status().isCreated());
+        AtomicInteger sends = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (sends.getAndIncrement() == 0) {
+                throw new IllegalStateException("simulated provider outage");
+            }
+            return null;
+        }).when(emailProvider).send(anyList(), anyString(), anyString());
+
+        notificationOutboxWorker.deliverAvailableEvents();
+
+        var counts = jdbcTemplate.queryForMap("""
+                SELECT count(*) FILTER (WHERE status = 'sent') AS sent_count,
+                       count(*) FILTER (WHERE status = 'pending') AS pending_count
+                FROM notification_outbox
+                WHERE tenant_id = ?
+                """, widget.getTenant().getId());
+        assertThat(counts.get("sent_count")).isEqualTo(1L);
+        assertThat(counts.get("pending_count")).isEqualTo(1L);
+        assertThat(sends.get()).isEqualTo(2);
+    }
+
+    @Test
+    void concurrentWorkersClaimEachOutboxEventOnlyOnce() throws Exception {
+        Widget widget = createWidget();
+        submit(widget, "key-worker-a", validPayload()).andExpect(status().isCreated());
+        submit(widget, "key-worker-b", validPayload()).andExpect(status().isCreated());
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> claimAfterBarrier(ready, start));
+            var second = executor.submit(() -> claimAfterBarrier(ready, start));
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            var firstBatch = first.get(10, TimeUnit.SECONDS);
+            var secondBatch = second.get(10, TimeUnit.SECONDS);
+            List<UUID> claimedIds = new ArrayList<>();
+            firstBatch.forEach(event -> claimedIds.add(event.id()));
+            secondBatch.forEach(event -> claimedIds.add(event.id()));
+            assertThat(claimedIds).hasSize(2).doesNotHaveDuplicates();
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
     }
 
     @Test
@@ -343,6 +498,43 @@ class PublicSubmissionApiTests {
                 .header("Idempotency-Key", idempotencyKey)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body));
+    }
+
+    private UUID responseSubmissionId(MvcResult result) throws Exception {
+        return UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString())
+                .get("id").asString());
+    }
+
+    private String createOwner(Tenant tenant) {
+        String ownerEmail = "owner-" + UUID.randomUUID() + "@example.test";
+        UUID userId = jdbcTemplate.queryForObject(
+                """
+                INSERT INTO users (email, password_hash, display_name)
+                VALUES (?, 'test-hash', 'Test owner')
+                RETURNING id
+                """,
+                UUID.class,
+                ownerEmail);
+        jdbcTemplate.update(
+                "INSERT INTO tenant_memberships (tenant_id, user_id, role) VALUES (?, ?, 'owner')",
+                tenant.getId(),
+                userId);
+        return ownerEmail;
+    }
+
+    private List<com.flyrank.platform.notification.ClaimedNotification> claimAfterBarrier(
+            CountDownLatch ready,
+            CountDownLatch start) {
+        ready.countDown();
+        try {
+            if (!start.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("Timed out waiting to start concurrent notification workers");
+            }
+            return notificationOutboxClaimService.claimBatch();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Concurrent worker test was interrupted");
+        }
     }
 
     private com.flyrank.platform.submission.service.SubmissionResult persistAfterBarrier(
