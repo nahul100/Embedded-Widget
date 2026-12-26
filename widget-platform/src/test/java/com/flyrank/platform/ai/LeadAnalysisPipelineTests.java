@@ -27,6 +27,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import com.flyrank.platform.ai.analysis.ClaimedLeadAnalysis;
 import com.flyrank.platform.ai.analysis.LeadAnalysisClaimService;
+import com.flyrank.platform.ai.analysis.LeadAnalysisLeaseService;
 import com.flyrank.platform.ai.analysis.LeadAnalysisPreparationService;
 import com.flyrank.platform.ai.analysis.LeadAnalysisStatusService;
 import com.flyrank.platform.ai.analysis.LeadAnalysisWorker;
@@ -84,6 +85,9 @@ class LeadAnalysisPipelineTests {
 
     @Autowired
     private LeadAnalysisStatusService statusService;
+
+    @Autowired
+    private LeadAnalysisLeaseService leaseService;
 
     @MockitoBean
     private AIProvider aiProvider;
@@ -297,6 +301,30 @@ class LeadAnalysisPipelineTests {
                 "SELECT status FROM ai_usage WHERE id = ?",
                 String.class,
                 currentAttempt.usageId())).isEqualTo("PROCESSING");
+    }
+
+    @Test
+    void leaseHeartbeatRenewsProcessingLeaseAndPreservesFencingToken() throws Exception {
+        Tenant tenant = createTenant();
+        enableAi(tenant, "1.000000");
+        createSubmission(createWidget(tenant), "lead-lease-heartbeat");
+
+        ClaimedLeadAnalysis job = claimService.claimBatch().getFirst();
+        assertThat(leaseService.renew(job)).isTrue();
+
+        jdbcTemplate.update("""
+                UPDATE lead_analysis
+                SET processing_started_at = CURRENT_TIMESTAMP - INTERVAL '10 seconds'
+                WHERE id = ?
+                """, job.id());
+        assertThat(leaseService.renew(job)).isTrue();
+
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT attempts
+                FROM lead_analysis
+                WHERE id = ? AND status = 'PROCESSING'
+                """, Integer.class, job.id())).isEqualTo(job.attempts());
+        assertThat(claimService.claimBatch()).isEmpty();
     }
 
     private com.flyrank.platform.ai.analysis.PreparedLeadAnalysis prepareAfterBarrier(

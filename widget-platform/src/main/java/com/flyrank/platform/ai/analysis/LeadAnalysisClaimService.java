@@ -42,9 +42,17 @@ public class LeadAnalysisClaimService {
             JdbcTemplate jdbcTemplate,
             @Value("${app.ai.batch-size:10}") int batchSize,
             @Value("${app.ai.max-attempts:4}") int maxAttempts,
-            @Value("${app.ai.processing-lease-seconds:180}") long processingLeaseSeconds) {
+            @Value("${app.ai.processing-lease-seconds:180}") long processingLeaseSeconds,
+            @Value("${app.ai.lease-heartbeat-ms:30000}") long heartbeatIntervalMs,
+            @Value("${openai.read-timeout-ms:15000}") long providerReadTimeoutMs) {
         if (batchSize < 1 || maxAttempts < 1 || processingLeaseSeconds < 1) {
             throw new IllegalArgumentException("AI worker settings must be positive");
+        }
+        long leaseMillis = processingLeaseSeconds * 1000L;
+        if (heartbeatIntervalMs < 1 || providerReadTimeoutMs < 1
+                || leaseMillis <= providerReadTimeoutMs + heartbeatIntervalMs) {
+            throw new IllegalArgumentException(
+                    "AI processing lease must exceed provider timeout plus lease heartbeat interval");
         }
         this.jdbcTemplate = jdbcTemplate;
         this.batchSize = batchSize;
