@@ -15,6 +15,8 @@ public class TenantAiSettingsForm {
     @Digits(integer = 6, fraction = 6)
     private BigDecimal monthlyBudgetUsd = BigDecimal.ZERO;
 
+    private boolean privacyDisclosureAccepted;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -29,5 +31,13 @@ public class TenantAiSettingsForm {
 
     public void setMonthlyBudgetUsd(BigDecimal monthlyBudgetUsd) {
         this.monthlyBudgetUsd = monthlyBudgetUsd;
+    }
+
+    public boolean isPrivacyDisclosureAccepted() {
+        return privacyDisclosureAccepted;
+    }
+
+    public void setPrivacyDisclosureAccepted(boolean privacyDisclosureAccepted) {
+        this.privacyDisclosureAccepted = privacyDisclosureAccepted;
     }
 }

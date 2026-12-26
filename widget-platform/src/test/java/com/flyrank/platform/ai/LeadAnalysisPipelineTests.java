@@ -355,8 +355,11 @@ class LeadAnalysisPipelineTests {
 
     private void enableAi(Tenant tenant, String budget) {
         jdbcTemplate.update("""
-                INSERT INTO tenant_ai_settings (tenant_id, enabled, monthly_budget_usd)
-                VALUES (?, TRUE, ?::numeric)
+                INSERT INTO tenant_ai_settings (
+                    tenant_id, enabled, monthly_budget_usd,
+                    privacy_disclosure_accepted, privacy_disclosure_version, privacy_disclosed_at
+                )
+                VALUES (?, TRUE, ?::numeric, TRUE, 'v1', CURRENT_TIMESTAMP)
                 """, tenant.getId(), budget);
     }
 

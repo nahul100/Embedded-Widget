@@ -51,7 +51,8 @@ public class LeadAnalysisPageController {
             HttpSession session,
             Model model) {
         var settings = settingsService.getSettings(principal.getUserId(), session);
-        model.addAttribute("settingsForm", toForm(settings.enabled(), settings.monthlyBudgetUsd()));
+        model.addAttribute("settingsForm",
+                toForm(settings.enabled(), settings.monthlyBudgetUsd(), settings.privacyDisclosureAccepted()));
         return "ai/settings";
     }
 
@@ -71,7 +72,8 @@ public class LeadAnalysisPageController {
                     principal.getUserId(),
                     session,
                     form.isEnabled(),
-                    form.getMonthlyBudgetUsd());
+                    form.getMonthlyBudgetUsd(),
+                    form.isPrivacyDisclosureAccepted());
         } catch (IllegalArgumentException exception) {
             model.addAttribute("formError", "Enter a valid non-negative monthly budget.");
             return "ai/settings";
@@ -94,10 +96,14 @@ public class LeadAnalysisPageController {
         return "widgets/error";
     }
 
-    private TenantAiSettingsForm toForm(boolean enabled, java.math.BigDecimal monthlyBudgetUsd) {
+    private TenantAiSettingsForm toForm(
+            boolean enabled,
+            java.math.BigDecimal monthlyBudgetUsd,
+            boolean privacyDisclosureAccepted) {
         TenantAiSettingsForm form = new TenantAiSettingsForm();
         form.setEnabled(enabled);
         form.setMonthlyBudgetUsd(monthlyBudgetUsd);
+        form.setPrivacyDisclosureAccepted(privacyDisclosureAccepted);
         return form;
     }
 }

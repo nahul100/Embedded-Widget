@@ -22,6 +22,7 @@ public class LeadAnalysisQueueService {
                 SELECT ?, ?, 'PENDING'
                 FROM tenant_ai_settings
                 WHERE tenant_id = ? AND enabled = TRUE
+                  AND privacy_disclosure_accepted = TRUE
                 ON CONFLICT (tenant_id, submission_id) DO NOTHING
                 """, tenantId, submissionId, tenantId);
     }

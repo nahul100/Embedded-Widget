@@ -27,6 +27,15 @@ public class TenantAiSettings {
     @Column(name = "monthly_budget_usd", nullable = false, precision = 12, scale = 6)
     private BigDecimal monthlyBudgetUsd = BigDecimal.ZERO;
 
+    @Column(name = "privacy_disclosure_accepted", nullable = false)
+    private boolean privacyDisclosureAccepted;
+
+    @Column(name = "privacy_disclosure_version", length = 20)
+    private String privacyDisclosureVersion;
+
+    @Column(name = "privacy_disclosed_at")
+    private OffsetDateTime privacyDisclosedAt;
+
     @Generated(event = EventType.INSERT)
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;
@@ -54,6 +63,18 @@ public class TenantAiSettings {
 
     public BigDecimal getMonthlyBudgetUsd() {
         return monthlyBudgetUsd;
+    }
+
+    public boolean isPrivacyDisclosureAccepted() {
+        return privacyDisclosureAccepted;
+    }
+
+    public String getPrivacyDisclosureVersion() {
+        return privacyDisclosureVersion;
+    }
+
+    public OffsetDateTime getPrivacyDisclosedAt() {
+        return privacyDisclosedAt;
     }
 
     public OffsetDateTime getCreatedAt() {

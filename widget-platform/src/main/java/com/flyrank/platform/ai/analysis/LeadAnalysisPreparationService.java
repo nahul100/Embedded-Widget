@@ -40,15 +40,18 @@ public class LeadAnalysisPreparationService {
     public PreparedLeadAnalysis prepare(ClaimedLeadAnalysis job) {
         List<TenantBudget> budgets = jdbcTemplate.query(
                 """
-                SELECT enabled, monthly_budget_usd
+                SELECT enabled, monthly_budget_usd, privacy_disclosure_accepted
                 FROM tenant_ai_settings
                 WHERE tenant_id = ?
                 FOR UPDATE
                 """,
                 (resultSet, rowNumber) -> new TenantBudget(
-                        resultSet.getBoolean("enabled"), resultSet.getBigDecimal("monthly_budget_usd")),
+                        resultSet.getBoolean("enabled"),
+                        resultSet.getBigDecimal("monthly_budget_usd"),
+                        resultSet.getBoolean("privacy_disclosure_accepted")),
                 job.tenantId());
-        if (budgets.isEmpty() || !budgets.getFirst().enabled()) {
+        if (budgets.isEmpty() || !budgets.getFirst().enabled()
+                || !budgets.getFirst().privacyDisclosureAccepted()) {
             markSkipped(job, "AI analysis is disabled");
             return null;
         }
@@ -123,6 +126,9 @@ public class LeadAnalysisPreparationService {
                 """, reason, job.id(), job.tenantId(), job.attempts());
     }
 
-    private record TenantBudget(boolean enabled, BigDecimal monthlyBudgetUsd) {
+    private record TenantBudget(
+            boolean enabled,
+            BigDecimal monthlyBudgetUsd,
+            boolean privacyDisclosureAccepted) {
     }
 }
