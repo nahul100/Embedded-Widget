@@ -82,11 +82,14 @@ public class LeadAnalysisPreparationService {
         int reservedInputTokens = pricing.conservativeInputTokenReservation(enquiryText);
         BigDecimal reservedCost = pricing.estimate(reservedInputTokens, AiPricing.MAX_OUTPUT_TOKENS);
         BigDecimal usedThisMonth = jdbcTemplate.queryForObject("""
-                SELECT COALESCE(SUM(estimated_cost_usd), 0)
+                SELECT COALESCE(
+                    SUM(reserved_cost_usd + confirmed_cost_usd + unknown_cost_usd),
+                    0
+                )
                 FROM ai_usage
                 WHERE tenant_id = ?
                   AND created_at >= date_trunc('month', CURRENT_TIMESTAMP)
-                  AND status IN ('PROCESSING', 'SUCCEEDED', 'FAILED')
+                  AND status IN ('PROCESSING', 'SUCCEEDED', 'FAILED', 'UNRECONCILED')
                 """, BigDecimal.class, job.tenantId());
         BigDecimal monthlyBudget = budgets.getFirst().monthlyBudgetUsd();
         if (usedThisMonth == null || usedThisMonth.add(reservedCost).compareTo(monthlyBudget) > 0) {
@@ -97,8 +100,9 @@ public class LeadAnalysisPreparationService {
         UUID usageId = jdbcTemplate.queryForObject("""
                 INSERT INTO ai_usage (
                     tenant_id, submission_id, provider, model, input_tokens, output_tokens,
-                    estimated_cost_usd, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PROCESSING')
+                    estimated_cost_usd, reserved_cost_usd,
+                    confirmed_cost_usd, unknown_cost_usd, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'PROCESSING')
                 RETURNING id
                 """,
                 UUID.class,
@@ -108,6 +112,7 @@ public class LeadAnalysisPreparationService {
                 aiProvider.modelName(),
                 reservedInputTokens,
                 AiPricing.MAX_OUTPUT_TOKENS,
+                reservedCost,
                 reservedCost);
 
         return new PreparedLeadAnalysis(

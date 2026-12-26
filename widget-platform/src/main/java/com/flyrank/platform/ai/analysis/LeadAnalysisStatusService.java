@@ -58,10 +58,14 @@ public class LeadAnalysisStatusService {
 
         jdbcTemplate.update("""
                 UPDATE ai_usage
-                SET input_tokens = ?, output_tokens = ?, estimated_cost_usd = ?, status = 'SUCCEEDED'
+                SET input_tokens = ?, output_tokens = ?,
+                    estimated_cost_usd = ?, confirmed_cost_usd = ?,
+                    reserved_cost_usd = 0, unknown_cost_usd = 0,
+                    status = 'SUCCEEDED'
                 WHERE id = ? AND tenant_id = ? AND status = 'PROCESSING'
                 """,
-                inputTokens, outputTokens, actualCost, prepared.usageId(), prepared.job().tenantId());
+                inputTokens, outputTokens, actualCost, actualCost,
+                prepared.usageId(), prepared.job().tenantId());
     }
 
     @Transactional
@@ -95,16 +99,37 @@ public class LeadAnalysisStatusService {
         }
 
         if (prepared != null) {
-            jdbcTemplate.update("""
-                    UPDATE ai_usage
-                    SET input_tokens = ?, output_tokens = ?, estimated_cost_usd = ?, status = 'FAILED'
-                    WHERE id = ? AND tenant_id = ? AND status = 'PROCESSING'
-                    """,
-                    inputTokens,
-                    outputTokens,
-                    actualCost == null ? prepared.reservedCostUsd() : actualCost,
-                    prepared.usageId(),
-                    job.tenantId());
+            if (actualCost == null) {
+                jdbcTemplate.update("""
+                        UPDATE ai_usage
+                        SET input_tokens = ?, output_tokens = ?,
+                            estimated_cost_usd = ?, unknown_cost_usd = ?,
+                            reserved_cost_usd = 0, confirmed_cost_usd = 0,
+                            status = 'UNRECONCILED'
+                        WHERE id = ? AND tenant_id = ? AND status = 'PROCESSING'
+                        """,
+                        inputTokens,
+                        outputTokens,
+                        prepared.reservedCostUsd(),
+                        prepared.reservedCostUsd(),
+                        prepared.usageId(),
+                        job.tenantId());
+            } else {
+                jdbcTemplate.update("""
+                        UPDATE ai_usage
+                        SET input_tokens = ?, output_tokens = ?,
+                            estimated_cost_usd = ?, confirmed_cost_usd = ?,
+                            reserved_cost_usd = 0, unknown_cost_usd = 0,
+                            status = 'FAILED'
+                        WHERE id = ? AND tenant_id = ? AND status = 'PROCESSING'
+                        """,
+                        inputTokens,
+                        outputTokens,
+                        actualCost,
+                        actualCost,
+                        prepared.usageId(),
+                        job.tenantId());
+            }
         }
     }
 

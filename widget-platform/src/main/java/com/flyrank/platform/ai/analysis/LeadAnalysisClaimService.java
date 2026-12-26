@@ -81,7 +81,11 @@ public class LeadAnalysisClaimService {
         for (ExpiredAnalysis analysis : expired) {
             jdbcTemplate.update("""
                     UPDATE ai_usage
-                    SET status = 'FAILED'
+                    SET estimated_cost_usd = reserved_cost_usd,
+                        unknown_cost_usd = reserved_cost_usd,
+                        reserved_cost_usd = 0,
+                        confirmed_cost_usd = 0,
+                        status = 'UNRECONCILED'
                     WHERE tenant_id = ? AND submission_id = ? AND status = 'PROCESSING'
                     """, analysis.tenantId(), analysis.submissionId());
             if (analysis.attempts() >= maxAttempts) {

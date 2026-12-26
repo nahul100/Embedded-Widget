@@ -50,6 +50,15 @@ public class AiUsage {
     @Column(name = "estimated_cost_usd", nullable = false, precision = 12, scale = 9)
     private BigDecimal estimatedCostUsd;
 
+    @Column(name = "reserved_cost_usd", nullable = false, precision = 12, scale = 9)
+    private BigDecimal reservedCostUsd = BigDecimal.ZERO;
+
+    @Column(name = "confirmed_cost_usd", nullable = false, precision = 12, scale = 9)
+    private BigDecimal confirmedCostUsd = BigDecimal.ZERO;
+
+    @Column(name = "unknown_cost_usd", nullable = false, precision = 12, scale = 9)
+    private BigDecimal unknownCostUsd = BigDecimal.ZERO;
+
     @Column(name = "status", nullable = false, length = 20)
     private String status;
 
@@ -90,6 +99,18 @@ public class AiUsage {
 
     public BigDecimal getEstimatedCostUsd() {
         return estimatedCostUsd;
+    }
+
+    public BigDecimal getReservedCostUsd() {
+        return reservedCostUsd;
+    }
+
+    public BigDecimal getConfirmedCostUsd() {
+        return confirmedCostUsd;
+    }
+
+    public BigDecimal getUnknownCostUsd() {
+        return unknownCostUsd;
     }
 
     public String getStatus() {

@@ -126,6 +126,19 @@ class LeadAnalysisPipelineTests {
         assertThat(analysisResult(submissionId).get("priority").asString()).isEqualTo("HIGH");
         assertThat(usageRows(submissionId)).isEqualTo(1);
         assertThat(usageStatus(submissionId)).isEqualTo("SUCCEEDED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reserved_cost_usd + confirmed_cost_usd + unknown_cost_usd > 0 "
+                        + "FROM ai_usage WHERE submission_id=?",
+                Boolean.class,
+                submissionId)).isTrue();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reserved_cost_usd FROM ai_usage WHERE submission_id=?",
+                java.math.BigDecimal.class,
+                submissionId)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT confirmed_cost_usd FROM ai_usage WHERE submission_id=?",
+                java.math.BigDecimal.class,
+                submissionId)).isPositive();
         verify(aiProvider).analyze(any(AIRequest.class));
     }
 
@@ -172,7 +185,15 @@ class LeadAnalysisPipelineTests {
         worker.processAvailableJobs();
         assertThat(analysisStatus(submissionId)).isEqualTo("PENDING");
         assertThat(usageRows(submissionId)).isEqualTo(1);
-        assertThat(usageStatus(submissionId)).isEqualTo("FAILED");
+        assertThat(usageStatus(submissionId)).isEqualTo("UNRECONCILED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT unknown_cost_usd FROM ai_usage WHERE submission_id=?",
+                java.math.BigDecimal.class,
+                submissionId)).isPositive();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reserved_cost_usd FROM ai_usage WHERE submission_id=?",
+                java.math.BigDecimal.class,
+                submissionId)).isZero();
     }
 
     @Test
@@ -296,7 +317,7 @@ class LeadAnalysisPipelineTests {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT status FROM ai_usage WHERE id = ?",
                 String.class,
-                staleAttempt.usageId())).isEqualTo("FAILED");
+                staleAttempt.usageId())).isEqualTo("UNRECONCILED");
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT status FROM ai_usage WHERE id = ?",
                 String.class,
