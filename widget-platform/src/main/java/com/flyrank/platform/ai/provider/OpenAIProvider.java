@@ -21,9 +21,9 @@ public class OpenAIProvider implements AIProvider {
             {
               "type":"object",
               "properties":{
-                "category":{"type":"string"},
-                "intent":{"type":"string"},
-                "summary":{"type":"string"},
+                "category":{"type":"string","maxLength":80},
+                "intent":{"type":"string","maxLength":80},
+                "summary":{"type":"string","maxLength":1000},
                 "priority":{"type":"string","enum":["LOW","MEDIUM","HIGH"]}
               },
               "required":["category","intent","summary","priority"],
