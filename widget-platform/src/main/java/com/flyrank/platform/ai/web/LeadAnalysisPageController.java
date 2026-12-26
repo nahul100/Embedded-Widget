@@ -13,13 +13,17 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import com.flyrank.platform.ai.analysis.SubmissionAnalysisDashboardService;
+import com.flyrank.platform.ai.analysis.HistoricalLeadAnalysisBackfillService;
 import com.flyrank.platform.ai.settings.TenantAiSettingsForm;
 import com.flyrank.platform.ai.settings.TenantAiSettingsService;
 import com.flyrank.platform.auth.security.PlatformUserPrincipal;
+import com.flyrank.platform.tenant.Tenant;
+import com.flyrank.platform.tenant.service.TenantContextService;
 import com.flyrank.platform.widget.service.ActiveTenantRequiredException;
 
 @Controller
@@ -27,12 +31,18 @@ public class LeadAnalysisPageController {
 
     private final SubmissionAnalysisDashboardService dashboardService;
     private final TenantAiSettingsService settingsService;
+    private final HistoricalLeadAnalysisBackfillService backfillService;
+    private final TenantContextService tenantContextService;
 
     public LeadAnalysisPageController(
             SubmissionAnalysisDashboardService dashboardService,
-            TenantAiSettingsService settingsService) {
+            TenantAiSettingsService settingsService,
+            HistoricalLeadAnalysisBackfillService backfillService,
+            TenantContextService tenantContextService) {
         this.dashboardService = dashboardService;
         this.settingsService = settingsService;
+        this.backfillService = backfillService;
+        this.tenantContextService = tenantContextService;
     }
 
     @GetMapping("/dashboard/submissions")
@@ -51,6 +61,9 @@ public class LeadAnalysisPageController {
             HttpSession session,
             Model model) {
         var settings = settingsService.getSettings(principal.getUserId(), session);
+        Tenant tenant = tenantContextService.getActiveTenant(principal.getUserId(), session).orElse(null);
+        int eligibleLeadCount = tenant == null ? 0 : backfillService.eligibleLeadCount(tenant.getId());
+        model.addAttribute("eligibleLeadCount", eligibleLeadCount);
         model.addAttribute("settingsForm",
                 toForm(settings.enabled(), settings.monthlyBudgetUsd(), settings.privacyDisclosureAccepted()));
         return "ai/settings";
@@ -79,6 +92,25 @@ public class LeadAnalysisPageController {
             return "ai/settings";
         }
         redirectAttributes.addFlashAttribute("successMessage", "AI settings updated.");
+        return "redirect:/dashboard/ai-settings";
+    }
+
+    @PostMapping("/dashboard/ai-settings/backfill")
+    public String requestHistoricalBackfill(
+            @AuthenticationPrincipal PlatformUserPrincipal principal,
+            HttpSession session,
+            @RequestParam(defaultValue = "false") boolean confirmed,
+            @RequestParam(defaultValue = "100") int limit,
+            RedirectAttributes redirectAttributes) {
+        try {
+            int queued = backfillService.requestBackfill(
+                    principal.getUserId(), session, confirmed, limit);
+            redirectAttributes.addFlashAttribute(
+                    "successMessage",
+                    queued + " previously skipped lead(s) queued for AI analysis.");
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            redirectAttributes.addFlashAttribute("formError", exception.getMessage());
+        }
         return "redirect:/dashboard/ai-settings";
     }
 

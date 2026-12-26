@@ -1,6 +1,7 @@
 package com.flyrank.platform.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -32,6 +34,7 @@ import com.flyrank.platform.ai.analysis.LeadAnalysisPreparationService;
 import com.flyrank.platform.ai.analysis.LeadAnalysisStatusService;
 import com.flyrank.platform.ai.analysis.LeadAnalysisWorker;
 import com.flyrank.platform.ai.analysis.PreparedLeadAnalysis;
+import com.flyrank.platform.ai.analysis.HistoricalLeadAnalysisBackfillService;
 import com.flyrank.platform.ai.provider.AIProvider;
 import com.flyrank.platform.ai.provider.AIRequest;
 import com.flyrank.platform.ai.provider.AIResponse;
@@ -39,6 +42,11 @@ import com.flyrank.platform.tenant.Tenant;
 import com.flyrank.platform.tenant.TenantRepository;
 import com.flyrank.platform.widget.Widget;
 import com.flyrank.platform.widget.WidgetRepository;
+import com.flyrank.platform.membership.MembershipRole;
+import com.flyrank.platform.membership.TenantMembership;
+import com.flyrank.platform.membership.TenantMembershipRepository;
+import com.flyrank.platform.user.PlatformUser;
+import com.flyrank.platform.user.PlatformUserRepository;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -87,12 +95,22 @@ class LeadAnalysisPipelineTests {
     private LeadAnalysisStatusService statusService;
 
     @Autowired
+    private HistoricalLeadAnalysisBackfillService backfillService;
+
+    @Autowired
+    private TenantMembershipRepository membershipRepository;
+
+    @Autowired
+    private PlatformUserRepository platformUserRepository;
+
+    @Autowired
     private LeadAnalysisLeaseService leaseService;
 
     @MockitoBean
     private AIProvider aiProvider;
 
     private final List<UUID> tenantIds = new ArrayList<>();
+    private final List<UUID> userIds = new ArrayList<>();
 
     @BeforeEach
     void setProviderIdentity() {
@@ -104,6 +122,8 @@ class LeadAnalysisPipelineTests {
     void cleanUp() {
         tenantRepository.deleteAllById(tenantIds);
         tenantIds.clear();
+        platformUserRepository.deleteAllById(userIds);
+        userIds.clear();
     }
 
     @Test
@@ -325,6 +345,50 @@ class LeadAnalysisPipelineTests {
     }
 
     @Test
+    void ownerCanExplicitlyBackfillPreviouslySkippedLeads() throws Exception {
+        Tenant tenant = createTenant();
+        Widget widget = createWidget(tenant);
+        UUID submissionId = createSubmission(widget, "lead-historical-backfill");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM lead_analysis WHERE submission_id=?",
+                Integer.class,
+                submissionId)).isZero();
+
+        PlatformUser owner = createOwner(tenant);
+        enableAi(tenant, "1.000000");
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute("activeTenantId", tenant.getId());
+
+        int queued = backfillService.requestBackfill(owner.getId(), session, true, 100);
+
+        assertThat(queued).isEqualTo(1);
+        assertThat(analysisStatus(submissionId)).isEqualTo("PENDING");
+    }
+
+    @Test
+    void historicalBackfillRequiresPrivacyConsentAndPositiveBudget() throws Exception {
+        Tenant tenant = createTenant();
+        Widget widget = createWidget(tenant);
+        createSubmission(widget, "lead-backfill-no-consent");
+        PlatformUser owner = createOwner(tenant);
+
+        jdbcTemplate.update("""
+                INSERT INTO tenant_ai_settings (
+                    tenant_id, enabled, monthly_budget_usd,
+                    privacy_disclosure_accepted, privacy_disclosure_version, privacy_disclosed_at
+                )
+                VALUES (?, TRUE, 0, FALSE, NULL, NULL)
+                """, tenant.getId());
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute("activeTenantId", tenant.getId());
+
+        assertThatThrownBy(() ->
+                backfillService.requestBackfill(owner.getId(), session, true, 100))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("privacy disclosure");
+    }
+
+    @Test
     void leaseHeartbeatRenewsProcessingLeaseAndPreservesFencingToken() throws Exception {
         Tenant tenant = createTenant();
         enableAi(tenant, "1.000000");
@@ -372,6 +436,20 @@ class LeadAnalysisPipelineTests {
         Tenant tenant = tenantRepository.saveAndFlush(new Tenant("AI tenant " + unique, "ai-" + unique));
         tenantIds.add(tenant.getId());
         return tenant;
+    }
+
+    private PlatformUser createOwner(Tenant tenant) {
+        String unique = UUID.randomUUID().toString();
+        PlatformUser owner = platformUserRepository.saveAndFlush(
+                new PlatformUser(
+                        "owner-" + unique + "@example.test",
+                        "test-password-hash",
+                        "AI Tenant Owner"));
+        userIds.add(owner.getId());
+        TenantMembership membership = new TenantMembership(tenant, owner);
+        membership.setRole(MembershipRole.OWNER);
+        membershipRepository.saveAndFlush(membership);
+        return owner;
     }
 
     private void enableAi(Tenant tenant, String budget) {
