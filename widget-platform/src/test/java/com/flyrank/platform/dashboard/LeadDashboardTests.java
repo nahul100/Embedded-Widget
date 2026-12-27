@@ -1,0 +1,285 @@
+package com.flyrank.platform.dashboard;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.io.ByteArrayOutputStream;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.servlet.MockMvc;
+
+import com.flyrank.platform.auth.security.PlatformUserPrincipal;
+import com.flyrank.platform.dashboard.leads.LeadAnalytics;
+import com.flyrank.platform.dashboard.leads.LeadAnalyticsService;
+import com.flyrank.platform.dashboard.leads.LeadDetails;
+import com.flyrank.platform.dashboard.leads.LeadFilters;
+import com.flyrank.platform.dashboard.leads.LeadManagementService;
+import com.flyrank.platform.dashboard.leads.LeadNotFoundException;
+import com.flyrank.platform.dashboard.leads.LeadPage;
+import com.flyrank.platform.membership.MembershipRole;
+import com.flyrank.platform.membership.TenantMembership;
+import com.flyrank.platform.membership.TenantMembershipRepository;
+import com.flyrank.platform.tenant.Tenant;
+import com.flyrank.platform.tenant.TenantRepository;
+import com.flyrank.platform.user.PlatformUser;
+import com.flyrank.platform.user.PlatformUserRepository;
+
+@SpringBootTest(properties = {
+        "app.ai.poll-interval-ms=3600000",
+        "app.notifications.poll-interval-ms=3600000"
+})
+@AutoConfigureMockMvc
+class LeadDashboardTests {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TenantRepository tenantRepository;
+
+    @Autowired
+    private PlatformUserRepository userRepository;
+
+    @Autowired
+    private TenantMembershipRepository membershipRepository;
+
+    @Autowired
+    private LeadManagementService leadManagementService;
+
+    @Autowired
+    private LeadAnalyticsService leadAnalyticsService;
+
+    private final List<UUID> tenantIds = new ArrayList<>();
+    private final List<UUID> userIds = new ArrayList<>();
+
+    @AfterEach
+    void cleanUp() {
+        tenantRepository.deleteAllById(tenantIds);
+        tenantIds.clear();
+        userRepository.deleteAllById(userIds);
+        userIds.clear();
+    }
+
+    @Test
+    void listFiltersByTenantWidgetSearchAndDateAndPaginates() {
+        Fixture fixture = fixture("Primary tenant");
+        UUID widgetId = createWidget(fixture.tenantId(), "Contact");
+        UUID otherWidgetId = createWidget(fixture.tenantId(), "Careers");
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+
+        UUID first = createSubmission(widgetId, fixture.tenantId(), "alice@example.test",
+                "Interested in a plan", "received", today.atStartOfDay().atOffset(ZoneOffset.UTC));
+        createSubmission(widgetId, fixture.tenantId(), "bob@example.test",
+                "Interested in support", "processed", today.minusDays(2).atStartOfDay().atOffset(ZoneOffset.UTC));
+        createSubmission(otherWidgetId, fixture.tenantId(), "alice@example.test",
+                "Interested in a plan", "received", today.atStartOfDay().atOffset(ZoneOffset.UTC));
+
+        LeadFilters filters = new LeadFilters(
+                "alice@example.test", widgetId, today.minusDays(1), today,
+                "received", "", "", "", "DESC");
+        LeadPage result = leadManagementService.getLeads(fixture.userId(), fixture.session(), filters, 0, 1);
+
+        assertThat(result.totalElements()).isEqualTo(1);
+        assertThat(result.totalPages()).isEqualTo(1);
+        assertThat(result.leads()).hasSize(1);
+        assertThat(result.leads().getFirst().id()).isEqualTo(first);
+        assertThat(result.leads().getFirst().analysisStatus()).isEqualTo("NOT_QUEUED");
+    }
+
+    @Test
+    void analyticsUsesDateRangeAndHandlesEmptyPeriodsAndMissingAnalysis() {
+        Fixture fixture = fixture("Analytics tenant");
+        UUID widgetId = createWidget(fixture.tenantId(), "Contact");
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        UUID completed = createSubmission(widgetId, fixture.tenantId(), "one@example.test",
+                "Need help", "received", today.atStartOfDay().atOffset(ZoneOffset.UTC));
+        UUID failed = createSubmission(widgetId, fixture.tenantId(), "two@example.test",
+                "Request pricing", "processed", today.minusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC));
+        insertAnalysis(fixture.tenantId(), completed, "COMPLETED",
+                "{\"category\":\"Support\",\"intent\":\"Help\",\"summary\":\"Asked for help\",\"priority\":\"HIGH\"}");
+        insertAnalysis(fixture.tenantId(), failed, "FAILED", null);
+
+        LeadFilters unqueued = new LeadFilters("", null, today.minusDays(2), today,
+                "", "", "", "NOT_QUEUED", "DESC");
+        LeadPage noMissingRows = leadManagementService.getLeads(
+                fixture.userId(), fixture.session(), unqueued, 0, 20);
+        LeadFilters failedFilter = new LeadFilters("", null, today.minusDays(2), today,
+                "", "", "", "FAILED", "DESC");
+        LeadPage failedRows = leadManagementService.getLeads(
+                fixture.userId(), fixture.session(), failedFilter, 0, 20);
+
+        assertThat(noMissingRows.leads()).isEmpty();
+        assertThat(failedRows.leads()).hasSize(1);
+        assertThat(failedRows.leads().getFirst().category()).isNull();
+
+        LeadAnalytics analytics = leadAnalyticsService.getAnalytics(
+                fixture.userId(), fixture.session(), today.minusDays(1), today);
+        assertThat(analytics.totalSubmissions()).isEqualTo(2);
+        assertThat(analytics.newSubmissions()).isEqualTo(2);
+        assertThat(analytics.analysisCompletionRate()).isEqualTo(50.0);
+        assertThat(analytics.analysisFailureRate()).isEqualTo(50.0);
+        assertThat(analytics.dailyLeads()).hasSize(2)
+                .extracting(day -> day.count()).containsExactly(1L, 1L);
+        assertThat(analytics.aiPriorities()).singleElement()
+                .extracting(slice -> slice.label()).isEqualTo("HIGH");
+
+        LeadAnalytics empty = leadAnalyticsService.getAnalytics(
+                fixture.userId(), fixture.session(), today.plusDays(2), today.plusDays(3));
+        assertThat(empty.newSubmissions()).isZero();
+        assertThat(empty.analysisCompletionRate()).isZero();
+        assertThat(empty.dailyLeads()).extracting(day -> day.count()).containsExactly(0L, 0L);
+    }
+
+    @Test
+    void tenantIsolationAppliesToListDetailAndAnalytics() {
+        Fixture first = fixture("Tenant A");
+        Fixture second = fixture("Tenant B");
+        UUID firstWidget = createWidget(first.tenantId(), "Private widget");
+        UUID privateLead = createSubmission(firstWidget, first.tenantId(), "private@example.test",
+                "Private note", "received", OffsetDateTime.now(ZoneOffset.UTC));
+
+        LeadFilters filters = new LeadFilters("", null, LocalDate.now(ZoneOffset.UTC).minusDays(1),
+                LocalDate.now(ZoneOffset.UTC), "", "", "", "", "DESC");
+        LeadPage secondPage = leadManagementService.getLeads(
+                second.userId(), second.session(), filters, 0, 20);
+        LeadAnalytics secondAnalytics = leadAnalyticsService.getAnalytics(
+                second.userId(), second.session(), filters.fromDate(), filters.toDate());
+
+        assertThat(secondPage.totalElements()).isZero();
+        assertThat(secondAnalytics.totalSubmissions()).isZero();
+        assertThatThrownBy(() -> leadManagementService.getLead(
+                second.userId(), second.session(), privateLead))
+                .isInstanceOf(LeadNotFoundException.class);
+    }
+
+    @Test
+    void leadDetailOmitsSensitivePayloadFieldsAndCsvNeutralizesFormulas() throws Exception {
+        Fixture fixture = fixture("CSV tenant");
+        UUID widgetId = createWidget(fixture.tenantId(), "Contact");
+        UUID submissionId = jdbcTemplate.queryForObject("""
+                INSERT INTO submissions (tenant_id, widget_id, payload, status)
+                VALUES (?, ?, ?::jsonb, 'received')
+                RETURNING id
+                """, UUID.class, fixture.tenantId(), widgetId,
+                """
+                {"name":"=HYPERLINK(\\"https://bad.example\\")",
+                 "email":"lead@example.test",
+                 "message":"=2+2",
+                 "password":"do-not-show",
+                 "client_secret":"also-do-not-show"}
+                """);
+
+        LeadDetails detail = leadManagementService.getLead(
+                fixture.userId(), fixture.session(), submissionId);
+        assertThat(detail.fields()).extracting(field -> field.name())
+                .contains("name", "email", "message")
+                .doesNotContain("password", "client_secret");
+
+        LeadFilters filters = new LeadFilters("", null, LocalDate.now(ZoneOffset.UTC).minusDays(1),
+                LocalDate.now(ZoneOffset.UTC), "", "", "", "", "DESC");
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        leadManagementService.exportCsv(fixture.userId(), fixture.session(), filters).writeTo(output);
+        String csv = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(csv).contains("\"'=HYPERLINK")
+                .contains("\"'=2+2\"")
+                .doesNotContain("do-not-show", "also-do-not-show");
+    }
+
+    @Test
+    void dashboardPagesRenderForActiveOwner() throws Exception {
+        Fixture fixture = fixture("UI tenant");
+        UUID widgetId = createWidget(fixture.tenantId(), "Contact");
+        UUID submissionId = createSubmission(widgetId, fixture.tenantId(), "ui@example.test",
+                "<script>alert(1)</script>", "received", OffsetDateTime.now(ZoneOffset.UTC));
+        PlatformUser user = userRepository.findById(fixture.userId()).orElseThrow();
+        PlatformUserPrincipal principal = new PlatformUserPrincipal(
+                user.getId(), user.getEmail(), user.getPasswordHash());
+
+        mockMvc.perform(get("/dashboard/submissions")
+                        .session(fixture.session())
+                        .with(user(principal)))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/dashboard/submissions/{id}", submissionId)
+                        .session(fixture.session())
+                        .with(user(principal)))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("&lt;script&gt;")))
+                .andExpect(content().string(not(containsString("<script>alert"))));
+        mockMvc.perform(get("/dashboard/analytics")
+                        .session(fixture.session())
+                        .with(user(principal)))
+                .andExpect(status().isOk());
+    }
+
+    private Fixture fixture(String name) {
+        String unique = UUID.randomUUID().toString();
+        Tenant tenant = tenantRepository.saveAndFlush(new Tenant(name + " " + unique, "lead-" + unique));
+        tenantIds.add(tenant.getId());
+        PlatformUser owner = userRepository.saveAndFlush(new PlatformUser(
+                "owner-" + unique + "@example.test", "test-password-hash", "Lead dashboard owner"));
+        userIds.add(owner.getId());
+        TenantMembership membership = new TenantMembership(tenant, owner);
+        membership.setRole(MembershipRole.OWNER);
+        membershipRepository.saveAndFlush(membership);
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute("activeTenantId", tenant.getId());
+        return new Fixture(tenant.getId(), owner.getId(), session);
+    }
+
+    private UUID createWidget(UUID tenantId, String name) {
+        String slug = "widget-" + UUID.randomUUID();
+        return jdbcTemplate.queryForObject("""
+                INSERT INTO widgets (tenant_id, name, slug, configuration)
+                VALUES (?, ?, ?, '{}'::jsonb)
+                RETURNING id
+                """, UUID.class, tenantId, name, slug);
+    }
+
+    private UUID createSubmission(
+            UUID widgetId,
+            UUID tenantId,
+            String email,
+            String message,
+            String status,
+            OffsetDateTime submittedAt) {
+        String payload = """
+                {"name":"Dashboard lead","email":"%s","message":"%s"}
+                """.formatted(email, message.replace("\"", "\\\""));
+        return jdbcTemplate.queryForObject("""
+                INSERT INTO submissions (tenant_id, widget_id, payload, status, submitted_at)
+                VALUES (?, ?, ?::jsonb, ?, ?)
+                RETURNING id
+                """, UUID.class, tenantId, widgetId, payload, status, submittedAt);
+    }
+
+    private void insertAnalysis(UUID tenantId, UUID submissionId, String status, String result) {
+        jdbcTemplate.update("""
+                INSERT INTO lead_analysis (tenant_id, submission_id, status, analysis_result)
+                VALUES (?, ?, ?, ?::jsonb)
+                """, tenantId, submissionId, status, result);
+    }
+
+    private record Fixture(UUID tenantId, UUID userId, MockHttpSession session) {
+    }
+}

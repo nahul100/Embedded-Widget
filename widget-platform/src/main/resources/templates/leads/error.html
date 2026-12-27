@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Lead dashboard unavailable</title>
+</head>
+<body>
+<main>
+    <h1>Lead dashboard unavailable</h1>
+    <p th:text="${errorMessage}" role="alert"></p>
+    <p><a th:href="@{/dashboard}">Return to dashboard</a></p>
+</main>
+</body>
+</html>

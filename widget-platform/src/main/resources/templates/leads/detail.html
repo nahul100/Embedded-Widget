@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Lead details</title>
+    <style>
+        body { font-family: system-ui, sans-serif; margin: 0; color: #172033; background: #f5f7fb; }
+        main { max-width: 900px; margin: 2rem auto; padding: 1.5rem; background: white; border-radius: .7rem; }
+        dt { font-weight: 650; margin-top: 1rem; }
+        dd { margin: .25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .fields { display: grid; grid-template-columns: minmax(140px, 1fr) 3fr; gap: .5rem 1rem; }
+        .fields dt, .fields dd { border-bottom: 1px solid #e5e9f0; padding: .5rem 0; margin: 0; }
+    </style>
+</head>
+<body>
+<main>
+    <p><a th:href="@{/dashboard/submissions}">← Back to leads</a></p>
+    <h1>Lead details</h1>
+    <dl>
+        <dt>Submitted</dt><dd th:text="${lead.submittedAt}"></dd>
+        <dt>Submission status</dt><dd th:text="${lead.submissionStatus}"></dd>
+        <dt>Widget</dt><dd th:text="${lead.widgetName}"></dd>
+        <dt>AI analysis status</dt><dd th:text="${lead.analysisStatus}"></dd>
+        <dt>Category</dt><dd th:text="${lead.category}"></dd>
+        <dt>Intent</dt><dd th:text="${lead.intent}"></dd>
+        <dt>Summary</dt><dd th:text="${lead.summary}"></dd>
+        <dt>Priority</dt><dd th:text="${lead.priority}"></dd>
+    </dl>
+    <h2>Submitted fields</h2>
+    <p th:if="${lead.fields.isEmpty()}">No displayable fields.</p>
+    <dl class="fields" th:if="${!lead.fields.isEmpty()}">
+        <th:block th:each="field : ${lead.fields}">
+            <dt th:text="${field.name}"></dt>
+            <dd th:text="${field.value}"></dd>
+        </th:block>
+    </dl>
+</main>
+</body>
+</html>

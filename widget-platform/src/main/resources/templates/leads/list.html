@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Lead management</title>
+    <style>
+        body { font-family: system-ui, sans-serif; margin: 0; color: #172033; background: #f5f7fb; }
+        main { max-width: 1200px; margin: 2rem auto; padding: 0 1rem; }
+        section, .filters, table { background: white; border-radius: .7rem; }
+        .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .8rem; padding: 1rem; margin: 1rem 0; }
+        label { display: grid; gap: .3rem; font-size: .9rem; }
+        input, select, button { font: inherit; padding: .5rem; }
+        .actions { display: flex; align-items: end; gap: .5rem; }
+        table { border-collapse: collapse; width: 100%; overflow: hidden; }
+        th, td { text-align: left; padding: .7rem; border-bottom: 1px solid #e5e9f0; vertical-align: top; }
+        th { background: #eef2f8; }
+        .table-wrap { overflow-x: auto; }
+        .muted { color: #657187; }
+        .pagination { display: flex; gap: 1rem; align-items: center; margin: 1rem 0; }
+        @media (max-width: 700px) { main { margin-top: 1rem; } }
+    </style>
+</head>
+<body>
+<main>
+    <h1>Lead management</h1>
+    <nav>
+        <a th:href="@{/dashboard/analytics}">Analytics</a> ·
+        <a th:href="@{/dashboard/ai-settings}">AI settings</a> ·
+        <a th:href="@{/dashboard}">Dashboard</a>
+    </nav>
+    <form class="filters" method="get" th:action="@{/dashboard/submissions}">
+        <label>Search
+            <input type="search" name="search" maxlength="200" th:value="${filters.search}">
+        </label>
+        <label>Widget
+            <select name="widgetId">
+                <option value="">All widgets</option>
+                <option th:each="widget : ${widgets}" th:value="${widget.id}"
+                        th:text="${widget.name}" th:selected="${widget.id == filters.widgetId}"></option>
+            </select>
+        </label>
+        <label>From
+            <input type="date" name="fromDate" th:value="${filters.fromDate}">
+        </label>
+        <label>To
+            <input type="date" name="toDate" th:value="${filters.toDate}">
+        </label>
+        <label>Submission status
+            <select name="submissionStatus">
+                <option value="">All statuses</option>
+                <option th:each="status : ${submissionStatuses}"
+                        th:value="${status.name().toLowerCase()}"
+                        th:text="${status.name()}"
+                        th:selected="${status.name().toLowerCase() == filters.submissionStatus}"></option>
+            </select>
+        </label>
+        <label>AI category
+            <input type="search" name="category" maxlength="80" th:value="${filters.category}">
+        </label>
+        <label>AI priority
+            <select name="priority">
+                <option value="">All priorities</option>
+                <option value="HIGH" th:selected="${filters.priority == 'HIGH'}">HIGH</option>
+                <option value="MEDIUM" th:selected="${filters.priority == 'MEDIUM'}">MEDIUM</option>
+                <option value="LOW" th:selected="${filters.priority == 'LOW'}">LOW</option>
+            </select>
+        </label>
+        <label>AI analysis status
+            <select name="analysisStatus">
+                <option value="">All analysis statuses</option>
+                <option value="NOT_QUEUED" th:selected="${filters.analysisStatus == 'NOT_QUEUED'}">NOT QUEUED</option>
+                <option th:each="status : ${analysisStatuses}" th:value="${status}"
+                        th:text="${status}" th:selected="${status == filters.analysisStatus}"></option>
+            </select>
+        </label>
+        <label>Submitted
+            <select name="sort">
+                <option value="DESC" th:selected="${filters.sort == 'DESC'}">Newest first</option>
+                <option value="ASC" th:selected="${filters.sort == 'ASC'}">Oldest first</option>
+            </select>
+        </label>
+        <div class="actions">
+            <input type="hidden" name="size" value="20">
+            <button type="submit">Apply filters</button>
+            <a th:href="@{/dashboard/submissions}">Clear</a>
+        </div>
+    </form>
+    <p class="muted" th:text="|${leadPage.totalElements} lead(s)|"></p>
+    <p th:if="${leadPage.leads.isEmpty()}">No leads match these filters.</p>
+    <div class="table-wrap" th:if="${!leadPage.leads.isEmpty()}">
+        <table>
+            <thead>
+            <tr>
+                <th>Submitted</th>
+                <th>Customer</th>
+                <th>Widget</th>
+                <th>Status</th>
+                <th>AI analysis</th>
+                <th>Category / priority</th>
+                <th>Summary</th>
+            </tr>
+            </thead>
+            <tbody>
+            <tr th:each="lead : ${leadPage.leads}">
+                <td><a th:href="@{/dashboard/submissions/{id}(id=${lead.id})}"
+                       th:text="${lead.submittedAt}"></a></td>
+                <td>
+                    <span th:text="${lead.customerName}"></span><br>
+                    <span class="muted" th:text="${lead.customerEmail}"></span>
+                </td>
+                <td th:text="${lead.widgetName}"></td>
+                <td th:text="${lead.submissionStatus}"></td>
+                <td th:text="${lead.analysisStatus}"></td>
+                <td><span th:text="${lead.category}"></span><br><span th:text="${lead.priority}"></span></td>
+                <td th:text="${lead.summary}"></td>
+            </tr>
+            </tbody>
+        </table>
+    </div>
+    <div class="pagination" th:if="${leadPage.totalPages > 0}">
+        <a th:if="${leadPage.page > 0}"
+           th:href="@{/dashboard/submissions(page=${leadPage.page - 1},size=${leadPage.size},search=${filters.search},widgetId=${filters.widgetId},fromDate=${filters.fromDate},toDate=${filters.toDate},submissionStatus=${filters.submissionStatus},category=${filters.category},priority=${filters.priority},analysisStatus=${filters.analysisStatus},sort=${filters.sort})}">Previous</a>
+        <span th:text="|Page ${leadPage.page + 1} of ${leadPage.totalPages}|"></span>
+        <a th:if="${leadPage.page + 1 < leadPage.totalPages}"
+           th:href="@{/dashboard/submissions(page=${leadPage.page + 1},size=${leadPage.size},search=${filters.search},widgetId=${filters.widgetId},fromDate=${filters.fromDate},toDate=${filters.toDate},submissionStatus=${filters.submissionStatus},category=${filters.category},priority=${filters.priority},analysisStatus=${filters.analysisStatus},sort=${filters.sort})}">Next</a>
+        <a th:href="@{/dashboard/submissions/export.csv(search=${filters.search},widgetId=${filters.widgetId},fromDate=${filters.fromDate},toDate=${filters.toDate},submissionStatus=${filters.submissionStatus},category=${filters.category},priority=${filters.priority},analysisStatus=${filters.analysisStatus},sort=${filters.sort})}">Export filtered CSV</a>
+    </div>
+</main>
+</body>
+</html>

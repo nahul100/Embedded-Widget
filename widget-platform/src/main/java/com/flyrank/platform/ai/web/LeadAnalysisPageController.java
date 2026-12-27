@@ -17,7 +17,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
-import com.flyrank.platform.ai.analysis.SubmissionAnalysisDashboardService;
 import com.flyrank.platform.ai.analysis.HistoricalLeadAnalysisBackfillService;
 import com.flyrank.platform.ai.settings.TenantAiSettingsForm;
 import com.flyrank.platform.ai.settings.TenantAiSettingsService;
@@ -29,30 +28,17 @@ import com.flyrank.platform.widget.service.ActiveTenantRequiredException;
 @Controller
 public class LeadAnalysisPageController {
 
-    private final SubmissionAnalysisDashboardService dashboardService;
     private final TenantAiSettingsService settingsService;
     private final HistoricalLeadAnalysisBackfillService backfillService;
     private final TenantContextService tenantContextService;
 
     public LeadAnalysisPageController(
-            SubmissionAnalysisDashboardService dashboardService,
             TenantAiSettingsService settingsService,
             HistoricalLeadAnalysisBackfillService backfillService,
             TenantContextService tenantContextService) {
-        this.dashboardService = dashboardService;
         this.settingsService = settingsService;
         this.backfillService = backfillService;
         this.tenantContextService = tenantContextService;
-    }
-
-    @GetMapping("/dashboard/submissions")
-    public String submissions(
-            @AuthenticationPrincipal PlatformUserPrincipal principal,
-            HttpSession session,
-            Model model) {
-        model.addAttribute("submissions",
-                dashboardService.getSubmissions(principal.getUserId(), session));
-        return "submissions/list";
     }
 
     @GetMapping("/dashboard/ai-settings")

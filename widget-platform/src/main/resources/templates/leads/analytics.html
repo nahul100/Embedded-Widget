@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Lead analytics</title>
+    <style>
+        body { font-family: system-ui, sans-serif; margin: 0; color: #172033; background: #f5f7fb; }
+        main { max-width: 1200px; margin: 2rem auto; padding: 0 1rem; }
+        .cards, .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1rem; margin: 1rem 0; }
+        section, .card, table { background: white; border-radius: .7rem; padding: 1rem; }
+        .card strong { display: block; font-size: 1.8rem; margin-top: .5rem; }
+        .chart-row { margin: .7rem 0; }
+        .chart-label { display: flex; justify-content: space-between; gap: .5rem; overflow-wrap: anywhere; }
+        .bar-track { height: .6rem; background: #e8edf5; border-radius: 1rem; overflow: hidden; margin-top: .25rem; }
+        .bar { height: 100%; background: #3867d6; min-width: 2px; }
+        .daily { display: flex; gap: 3px; align-items: end; height: 160px; overflow-x: auto; padding: 1rem 0; }
+        .daily-bar { min-width: 8px; flex: 1; background: #3867d6; border-radius: 3px 3px 0 0; }
+        .table-wrap { overflow-x: auto; }
+        table { border-collapse: collapse; width: 100%; padding: 0; }
+        th, td { text-align: left; padding: .7rem; border-bottom: 1px solid #e5e9f0; }
+        th { background: #eef2f8; }
+        input, button { font: inherit; padding: .5rem; }
+        @media (max-width: 700px) { main { margin-top: 1rem; } }
+    </style>
+</head>
+<body>
+<main>
+    <h1>Lead analytics</h1>
+    <nav>
+        <a th:href="@{/dashboard/submissions}">Manage leads</a> ·
+        <a th:href="@{/dashboard/ai-settings}">AI settings</a> ·
+        <a th:href="@{/dashboard}">Dashboard</a>
+    </nav>
+    <form method="get" th:action="@{/dashboard/analytics}">
+        <label>From <input type="date" name="fromDate" th:value="${analytics.fromDate}"></label>
+        <label>To <input type="date" name="toDate" th:value="${analytics.toDate}"></label>
+        <button type="submit">Update period</button>
+    </form>
+    <div class="cards">
+        <section class="card"><span>Total submissions</span><strong th:text="${analytics.totalSubmissions}"></strong></section>
+        <section class="card"><span>New in selected period</span><strong th:text="${analytics.newSubmissions}"></strong></section>
+        <section class="card"><span>AI completion rate</span><strong th:text="|${analytics.analysisCompletionRate}%|"></strong></section>
+        <section class="card"><span>AI failure rate</span><strong th:text="|${analytics.analysisFailureRate}%|"></strong></section>
+    </div>
+    <div class="charts">
+        <section>
+            <h2>Submissions by status</h2>
+            <p th:if="${analytics.submissionStatuses.isEmpty()}">No submissions in this period.</p>
+            <div class="chart-row" th:each="slice : ${analytics.submissionStatuses}">
+                <div class="chart-label"><span th:text="${slice.label}"></span><span th:text="${slice.count}"></span></div>
+                <div class="bar-track"><div class="bar" th:style="|width: ${slice.percentage}%;|"></div></div>
+            </div>
+        </section>
+        <section>
+            <h2>AI priority</h2>
+            <p th:if="${analytics.aiPriorities.isEmpty()}">No completed AI analyses in this period.</p>
+            <div class="chart-row" th:each="slice : ${analytics.aiPriorities}">
+                <div class="chart-label"><span th:text="${slice.label}"></span><span th:text="${slice.count}"></span></div>
+                <div class="bar-track"><div class="bar" th:style="|width: ${slice.percentage}%;|"></div></div>
+            </div>
+        </section>
+        <section>
+            <h2>AI categories</h2>
+            <p th:if="${analytics.aiCategories.isEmpty()}">No completed AI analyses in this period.</p>
+            <div class="chart-row" th:each="slice : ${analytics.aiCategories}">
+                <div class="chart-label"><span th:text="${slice.label}"></span><span th:text="${slice.count}"></span></div>
+                <div class="bar-track"><div class="bar" th:style="|width: ${slice.percentage}%;|"></div></div>
+            </div>
+        </section>
+        <section>
+            <h2>Leads by widget</h2>
+            <p th:if="${analytics.widgetLeads.isEmpty()}">No submissions in this period.</p>
+            <div class="chart-row" th:each="slice : ${analytics.widgetLeads}">
+                <div class="chart-label"><span th:text="${slice.label}"></span><span th:text="${slice.count}"></span></div>
+                <div class="bar-track"><div class="bar" th:style="|width: ${slice.percentage}%;|"></div></div>
+            </div>
+        </section>
+    </div>
+    <section>
+        <h2>Leads by day</h2>
+        <p th:if="${analytics.newSubmissions == 0}">No submissions in this period.</p>
+        <div class="daily" th:if="${analytics.newSubmissions > 0}">
+            <div class="daily-bar" th:each="day : ${analytics.dailyLeads}"
+                 th:title="|${day.date}: ${day.count} lead(s)|"
+                 th:style="|height: ${T(java.lang.Math).max(4.0, day.percentage * 1.4)}px|"></div>
+        </div>
+    </section>
+    <section>
+        <h2>Recent leads</h2>
+        <p th:if="${recentLeads.isEmpty()}">No leads in the selected period.</p>
+        <div class="table-wrap" th:if="${!recentLeads.isEmpty()}">
+            <table>
+                <thead><tr><th>Submitted</th><th>Customer</th><th>Widget</th><th>Status</th><th>Priority</th></tr></thead>
+                <tbody>
+                <tr th:each="lead : ${recentLeads}">
+                    <td><a th:href="@{/dashboard/submissions/{id}(id=${lead.id})}" th:text="${lead.submittedAt}"></a></td>
+                    <td><span th:text="${lead.customerName}"></span><br><span th:text="${lead.customerEmail}"></span></td>
+                    <td th:text="${lead.widgetName}"></td>
+                    <td th:text="${lead.submissionStatus}"></td>
+                    <td th:text="${lead.priority}"></td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+</main>
+</body>
+</html>
