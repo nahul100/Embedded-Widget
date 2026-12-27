@@ -9,5 +9,6 @@ public record PreparedLeadAnalysis(
         ClaimedLeadAnalysis job,
         UUID usageId,
         AIRequest request,
-        BigDecimal reservedCostUsd) {
+        BigDecimal reservedCostUsd,
+        AiPricing.PricingSnapshot pricingSnapshot) {
 }

@@ -105,6 +105,7 @@ public class LeadAnalysisStatusService {
                         SET input_tokens = ?, output_tokens = ?,
                             estimated_cost_usd = ?, unknown_cost_usd = ?,
                             reserved_cost_usd = 0, confirmed_cost_usd = 0,
+                            input_price_usd_per_million = ?, output_price_usd_per_million = ?,
                             status = 'UNRECONCILED'
                         WHERE id = ? AND tenant_id = ? AND status = 'PROCESSING'
                         """,
@@ -112,6 +113,8 @@ public class LeadAnalysisStatusService {
                         outputTokens,
                         prepared.reservedCostUsd(),
                         prepared.reservedCostUsd(),
+                        prepared.pricingSnapshot().inputUsdPerMillion(),
+                        prepared.pricingSnapshot().outputUsdPerMillion(),
                         prepared.usageId(),
                         job.tenantId());
             } else {
@@ -120,6 +123,7 @@ public class LeadAnalysisStatusService {
                         SET input_tokens = ?, output_tokens = ?,
                             estimated_cost_usd = ?, confirmed_cost_usd = ?,
                             reserved_cost_usd = 0, unknown_cost_usd = 0,
+                            input_price_usd_per_million = ?, output_price_usd_per_million = ?,
                             status = 'FAILED'
                         WHERE id = ? AND tenant_id = ? AND status = 'PROCESSING'
                         """,
@@ -127,6 +131,8 @@ public class LeadAnalysisStatusService {
                         outputTokens,
                         actualCost,
                         actualCost,
+                        prepared.pricingSnapshot().inputUsdPerMillion(),
+                        prepared.pricingSnapshot().outputUsdPerMillion(),
                         prepared.usageId(),
                         job.tenantId());
             }

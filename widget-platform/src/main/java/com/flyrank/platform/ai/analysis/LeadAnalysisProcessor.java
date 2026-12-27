@@ -19,7 +19,6 @@ public class LeadAnalysisProcessor {
     private final LeadAnalysisStatusService statusService;
     private final AIProvider aiProvider;
     private final AnalysisResultValidator resultValidator;
-    private final AiPricing pricing;
     private final LeadAnalysisLeaseService leaseService;
     private final long leaseHeartbeatMs;
 
@@ -28,14 +27,12 @@ public class LeadAnalysisProcessor {
             LeadAnalysisStatusService statusService,
             AIProvider aiProvider,
             AnalysisResultValidator resultValidator,
-            AiPricing pricing,
             LeadAnalysisLeaseService leaseService,
             @Value("${app.ai.lease-heartbeat-ms:30000}") long leaseHeartbeatMs) {
         this.preparationService = preparationService;
         this.statusService = statusService;
         this.aiProvider = aiProvider;
         this.resultValidator = resultValidator;
-        this.pricing = pricing;
         this.leaseService = leaseService;
         if (leaseHeartbeatMs < 1) {
             throw new IllegalArgumentException("AI lease heartbeat interval must be positive");
@@ -67,7 +64,7 @@ public class LeadAnalysisProcessor {
                     TimeUnit.MILLISECONDS);
 
             response = aiProvider.analyze(prepared.request());
-            actualCost = pricing.actualCost(response.inputTokens(), response.outputTokens());
+            actualCost = prepared.pricingSnapshot().estimate(response.inputTokens(), response.outputTokens());
             var safeResult = resultValidator.validate(response.result());
             statusService.complete(
                     prepared,

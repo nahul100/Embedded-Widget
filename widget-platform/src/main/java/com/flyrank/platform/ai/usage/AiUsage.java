@@ -47,6 +47,21 @@ public class AiUsage {
     @Column(name = "output_tokens", nullable = false)
     private int outputTokens;
 
+    @Column(name = "estimated_input_tokens", nullable = false)
+    private int estimatedInputTokens;
+
+    @Column(name = "tokenizer", length = 20)
+    private String tokenizer;
+
+    @Column(name = "pricing_version", length = 64)
+    private String pricingVersion;
+
+    @Column(name = "input_price_usd_per_million", precision = 12, scale = 9)
+    private BigDecimal inputPriceUsdPerMillion;
+
+    @Column(name = "output_price_usd_per_million", precision = 12, scale = 9)
+    private BigDecimal outputPriceUsdPerMillion;
+
     @Column(name = "estimated_cost_usd", nullable = false, precision = 12, scale = 9)
     private BigDecimal estimatedCostUsd;
 
@@ -95,6 +110,26 @@ public class AiUsage {
 
     public int getOutputTokens() {
         return outputTokens;
+    }
+
+    public int getEstimatedInputTokens() {
+        return estimatedInputTokens;
+    }
+
+    public String getTokenizer() {
+        return tokenizer;
+    }
+
+    public String getPricingVersion() {
+        return pricingVersion;
+    }
+
+    public BigDecimal getInputPriceUsdPerMillion() {
+        return inputPriceUsdPerMillion;
+    }
+
+    public BigDecimal getOutputPriceUsdPerMillion() {
+        return outputPriceUsdPerMillion;
     }
 
     public BigDecimal getEstimatedCostUsd() {

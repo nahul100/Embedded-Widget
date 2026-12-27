@@ -78,9 +78,14 @@ public class LeadAnalysisPreparationService {
             markSkipped(job, "No enquiry text is available for analysis");
             return null;
         }
+        if (!pricing.isConfigured()) {
+            markSkipped(job, "AI token pricing is not configured");
+            return null;
+        }
 
-        int reservedInputTokens = pricing.conservativeInputTokenReservation(enquiryText);
-        BigDecimal reservedCost = pricing.estimate(reservedInputTokens, AiPricing.MAX_OUTPUT_TOKENS);
+        AiPricing.PricingSnapshot pricingSnapshot = pricing.snapshotForModel(aiProvider.modelName());
+        int reservedInputTokens = pricingSnapshot.conservativeInputTokenReservation(enquiryText);
+        BigDecimal reservedCost = pricingSnapshot.estimate(reservedInputTokens, AiPricing.MAX_OUTPUT_TOKENS);
         BigDecimal usedThisMonth = jdbcTemplate.queryForObject("""
                 SELECT COALESCE(
                     SUM(reserved_cost_usd + confirmed_cost_usd + unknown_cost_usd),
@@ -101,8 +106,9 @@ public class LeadAnalysisPreparationService {
                 INSERT INTO ai_usage (
                     tenant_id, submission_id, provider, model, input_tokens, output_tokens,
                     estimated_cost_usd, reserved_cost_usd,
-                    confirmed_cost_usd, unknown_cost_usd, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'PROCESSING')
+                    confirmed_cost_usd, unknown_cost_usd, status, estimated_input_tokens,
+                    tokenizer, pricing_version, input_price_usd_per_million, output_price_usd_per_million
+                ) VALUES (?, ?, ?, ?, 0, 0, ?, ?, 0, 0, 'PROCESSING', ?, ?, ?, ?, ?)
                 RETURNING id
                 """,
                 UUID.class,
@@ -110,16 +116,20 @@ public class LeadAnalysisPreparationService {
                 job.submissionId(),
                 aiProvider.providerName(),
                 aiProvider.modelName(),
-                reservedInputTokens,
-                AiPricing.MAX_OUTPUT_TOKENS,
                 reservedCost,
-                reservedCost);
+                reservedCost,
+                reservedInputTokens,
+                pricingSnapshot.tokenizer(),
+                pricingSnapshot.version(),
+                pricingSnapshot.inputUsdPerMillion(),
+                pricingSnapshot.outputUsdPerMillion());
 
         return new PreparedLeadAnalysis(
                 job,
                 usageId,
                 new AIRequest(aiProvider.modelName(), enquiryText, AiPricing.MAX_OUTPUT_TOKENS),
-                reservedCost);
+                reservedCost,
+                pricingSnapshot);
     }
 
     private void markSkipped(ClaimedLeadAnalysis job, String reason) {

@@ -62,6 +62,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.ai.retry-max-seconds=30",
         "app.ai.pricing.input-usd-per-million=0.001",
         "app.ai.pricing.output-usd-per-million=0.01",
+        "openai.encoding=o200k_base",
         "app.notifications.poll-interval-ms=3600000"
 })
 @AutoConfigureMockMvc
@@ -159,6 +160,22 @@ class LeadAnalysisPipelineTests {
                 "SELECT confirmed_cost_usd FROM ai_usage WHERE submission_id=?",
                 java.math.BigDecimal.class,
                 submissionId)).isPositive();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT estimated_input_tokens FROM ai_usage WHERE submission_id=?",
+                Integer.class,
+                submissionId)).isGreaterThan(64);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT input_tokens FROM ai_usage WHERE submission_id=?",
+                Integer.class,
+                submissionId)).isEqualTo(80);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT output_tokens FROM ai_usage WHERE submission_id=?",
+                Integer.class,
+                submissionId)).isEqualTo(40);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT pricing_version FROM ai_usage WHERE submission_id=?",
+                String.class,
+                submissionId)).hasSize(64);
         verify(aiProvider).analyze(any(AIRequest.class));
     }
 
