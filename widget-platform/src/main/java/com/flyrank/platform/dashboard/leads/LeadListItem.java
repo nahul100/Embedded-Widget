@@ -11,6 +11,7 @@ public record LeadListItem(
         String widgetName,
         String customerName,
         String customerEmail,
+        String customerPhone,
         String analysisStatus,
         String category,
         String intent,

@@ -10,6 +10,7 @@ public record LeadDetails(
         String submissionStatus,
         UUID widgetId,
         String widgetName,
+        String customerPhone,
         String analysisStatus,
         String category,
         String intent,

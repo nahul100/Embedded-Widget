@@ -185,16 +185,24 @@ class LeadDashboardTests {
                 """
                 {"name":"=HYPERLINK(\\"https://bad.example\\")",
                  "email":"lead@example.test",
+                 "phone":"+1-555-0100",
                  "message":"=2+2",
                  "password":"do-not-show",
-                 "client_secret":"also-do-not-show"}
+                 "client_secret":"also-do-not-show",
+                 "ssn":"123-45-6789",
+                 "credit_card":"4111111111111111",
+                 "salary":"$250000",
+                 "private_address":"12 Hidden Lane",
+                 "custom_secret_field":"hidden"}
                 """);
 
         LeadDetails detail = leadManagementService.getLead(
                 fixture.userId(), fixture.session(), submissionId);
         assertThat(detail.fields()).extracting(field -> field.name())
-                .contains("name", "email", "message")
-                .doesNotContain("password", "client_secret");
+                .contains("name", "email", "phone", "message")
+                .doesNotContain("password", "client_secret", "ssn",
+                        "credit_card", "salary", "private_address", "custom_secret_field");
+        assertThat(detail.customerPhone()).isEqualTo("+1-555-0100");
 
         LeadFilters filters = new LeadFilters("", null, LocalDate.now(ZoneOffset.UTC).minusDays(1),
                 LocalDate.now(ZoneOffset.UTC), "", "", "", "", "DESC");

@@ -8,8 +8,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 import java.util.UUID;
 
 import jakarta.servlet.http.HttpSession;
@@ -31,11 +29,6 @@ import tools.jackson.databind.ObjectMapper;
 public class LeadManagementService {
 
     private static final int EXPORT_BATCH_SIZE = 500;
-    private static final Set<String> SENSITIVE_FIELD_MARKERS = Set.of(
-            "password", "secret", "token", "authorization", "apikey", "api_key", "credential");
-    private static final Set<String> INTERNAL_FIELD_NAMES = Set.of(
-            "id", "tenantid", "widgetid", "submissionid", "userid");
-
     private static final String LEAD_SELECT = """
             SELECT s.id, s.submitted_at, s.status AS submission_status,
                    s.widget_id, w.name AS widget_name,
@@ -43,6 +36,12 @@ public class LeadManagementService {
                             s.payload ->> 'displayName',
                             s.payload ->> 'fullName', '') AS customer_name,
                    COALESCE(s.payload ->> 'email', '') AS customer_email,
+                   COALESCE(s.payload ->> 'phone',
+                            s.payload ->> 'phoneNumber',
+                            s.payload ->> 'phone_number',
+                            s.payload ->> 'telephone',
+                            s.payload ->> 'mobile',
+                            '') AS customer_phone,
                    COALESCE(a.status, 'NOT_QUEUED') AS analysis_status,
                    a.analysis_result ->> 'category' AS category,
                    a.analysis_result ->> 'intent' AS intent,
@@ -60,14 +59,17 @@ public class LeadManagementService {
     private final TenantManagerAccessService accessService;
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
+    private final LeadFieldDisplayPolicy fieldDisplayPolicy;
 
     public LeadManagementService(
             TenantManagerAccessService accessService,
             NamedParameterJdbcTemplate jdbcTemplate,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            LeadFieldDisplayPolicy fieldDisplayPolicy) {
         this.accessService = accessService;
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
+        this.fieldDisplayPolicy = fieldDisplayPolicy;
     }
 
     @Transactional(readOnly = true)
@@ -123,6 +125,7 @@ public class LeadManagementService {
                                         resultSet.getString("submission_status"),
                                         resultSet.getObject("widget_id", UUID.class),
                                         resultSet.getString("widget_name"),
+                                        resultSet.getString("customer_phone"),
                                         resultSet.getString("analysis_status"),
                                         resultSet.getString("category"),
                                         resultSet.getString("intent"),
@@ -162,7 +165,7 @@ public class LeadManagementService {
 
     private void writeCsv(UUID tenantId, LeadFilters filters, OutputStream outputStream) throws IOException {
         BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(outputStream, StandardCharsets.UTF_8));
-        writer.write("submitted_at,submission_status,widget_name,customer_name,customer_email,analysis_status,category,intent,summary,priority,enquiry_text");
+        writer.write("submitted_at,submission_status,widget_name,customer_name,customer_email,customer_phone,analysis_status,category,intent,summary,priority,enquiry_text");
         writer.newLine();
 
         MapSqlParameterSource parameters = LeadSql.parameters(tenantId, filters);
@@ -183,6 +186,7 @@ public class LeadManagementService {
                         lead.widgetName(),
                         lead.customerName(),
                         lead.customerEmail(),
+                        lead.customerPhone(),
                         lead.analysisStatus(),
                         lead.category(),
                         lead.intent(),
@@ -207,6 +211,7 @@ public class LeadManagementService {
                 resultSet.getString("widget_name"),
                 resultSet.getString("customer_name"),
                 resultSet.getString("customer_email"),
+                resultSet.getString("customer_phone"),
                 resultSet.getString("analysis_status"),
                 resultSet.getString("category"),
                 resultSet.getString("intent"),
@@ -220,11 +225,7 @@ public class LeadManagementService {
             JsonNode payload = objectMapper.readTree(payloadJson);
             List<LeadField> fields = new ArrayList<>();
             payload.properties().forEach(entry -> {
-                String normalizedName = entry.getKey().replaceAll("[^A-Za-z0-9_]", "")
-                        .toLowerCase(Locale.ROOT);
-                boolean sensitive = SENSITIVE_FIELD_MARKERS.stream().anyMatch(normalizedName::contains);
-                if (!sensitive
-                        && !INTERNAL_FIELD_NAMES.contains(normalizedName)
+                if (fieldDisplayPolicy.isDisplayable(entry.getKey())
                         && entry.getValue().isValueNode()) {
                     JsonNode value = entry.getValue();
                     fields.add(new LeadField(

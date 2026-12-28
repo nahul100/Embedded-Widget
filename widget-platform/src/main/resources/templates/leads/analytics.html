@@ -95,7 +95,7 @@
                 <tbody>
                 <tr th:each="lead : ${recentLeads}">
                     <td><a th:href="@{/dashboard/submissions/{id}(id=${lead.id})}" th:text="${lead.submittedAt}"></a></td>
-                    <td><span th:text="${lead.customerName}"></span><br><span th:text="${lead.customerEmail}"></span></td>
+                    <td><span th:text="${lead.customerName}"></span><br><span th:text="${lead.customerEmail}"></span><br><span th:text="${lead.customerPhone}"></span></td>
                     <td th:text="${lead.widgetName}"></td>
                     <td th:text="${lead.submissionStatus}"></td>
                     <td th:text="${lead.priority}"></td>
