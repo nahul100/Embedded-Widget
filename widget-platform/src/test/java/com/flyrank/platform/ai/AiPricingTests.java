@@ -6,9 +6,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.math.BigDecimal;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 import com.flyrank.platform.ai.analysis.AiPricing;
 
+@Tag("unit")
 class AiPricingTests {
 
     @Test

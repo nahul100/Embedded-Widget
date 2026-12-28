@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -24,6 +25,8 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -47,6 +50,7 @@ import com.flyrank.platform.membership.TenantMembership;
 import com.flyrank.platform.membership.TenantMembershipRepository;
 import com.flyrank.platform.user.PlatformUser;
 import com.flyrank.platform.user.PlatformUserRepository;
+import com.flyrank.platform.support.TestPostgresDatabaseInitializer;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -66,6 +70,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.notifications.poll-interval-ms=3600000"
 })
 @AutoConfigureMockMvc
+@ActiveProfiles("test")
+@ContextConfiguration(initializers = TestPostgresDatabaseInitializer.class)
+@Tag("integration")
 class LeadAnalysisPipelineTests {
 
     @Autowired

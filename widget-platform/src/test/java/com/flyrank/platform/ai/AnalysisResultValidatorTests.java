@@ -4,12 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 import com.flyrank.platform.ai.analysis.AnalysisResultValidator;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+@Tag("unit")
 class AnalysisResultValidatorTests {
 
     private final ObjectMapper objectMapper = new ObjectMapper();

@@ -19,12 +19,15 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.ContextConfiguration;
 
 import com.flyrank.platform.auth.security.PlatformUserPrincipal;
 import com.flyrank.platform.dashboard.leads.LeadAnalytics;
@@ -41,12 +44,16 @@ import com.flyrank.platform.tenant.Tenant;
 import com.flyrank.platform.tenant.TenantRepository;
 import com.flyrank.platform.user.PlatformUser;
 import com.flyrank.platform.user.PlatformUserRepository;
+import com.flyrank.platform.support.TestPostgresDatabaseInitializer;
 
 @SpringBootTest(properties = {
         "app.ai.poll-interval-ms=3600000",
         "app.notifications.poll-interval-ms=3600000"
 })
 @AutoConfigureMockMvc
+@ActiveProfiles("test")
+@ContextConfiguration(initializers = TestPostgresDatabaseInitializer.class)
+@Tag("integration")
 class LeadDashboardTests {
 
     @Autowired

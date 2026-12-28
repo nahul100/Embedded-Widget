@@ -3,9 +3,11 @@ package com.flyrank.platform.dashboard;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 import com.flyrank.platform.dashboard.leads.LeadFieldDisplayPolicy;
 
+@Tag("unit")
 class LeadFieldDisplayPolicyTests {
 
     private final LeadFieldDisplayPolicy policy = new LeadFieldDisplayPolicy();

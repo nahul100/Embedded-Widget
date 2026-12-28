@@ -16,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -34,6 +35,8 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -54,6 +57,7 @@ import com.flyrank.platform.tenant.TenantRepository;
 import com.flyrank.platform.widget.Widget;
 import com.flyrank.platform.widget.WidgetRepository;
 import com.flyrank.platform.widget.WidgetStatus;
+import com.flyrank.platform.support.TestPostgresDatabaseInitializer;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -64,6 +68,9 @@ import tools.jackson.databind.node.ObjectNode;
         "app.notifications.poll-interval-ms=3600000"
 })
 @AutoConfigureMockMvc
+@ActiveProfiles("test")
+@ContextConfiguration(initializers = TestPostgresDatabaseInitializer.class)
+@Tag("integration")
 class PublicSubmissionApiTests {
 
     @Autowired

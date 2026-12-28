@@ -3,11 +3,13 @@ package com.flyrank.platform.ai;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 import com.flyrank.platform.ai.analysis.EnquiryTextExtractor;
 
 import tools.jackson.databind.ObjectMapper;
 
+@Tag("unit")
 class EnquiryTextExtractorTests {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
