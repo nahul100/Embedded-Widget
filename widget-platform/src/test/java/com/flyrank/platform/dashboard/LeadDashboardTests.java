@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.ByteArrayOutputStream;
@@ -28,7 +30,9 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
+import com.flyrank.platform.ai.provider.AIProvider;
 import com.flyrank.platform.auth.security.PlatformUserPrincipal;
 import com.flyrank.platform.dashboard.leads.LeadAnalytics;
 import com.flyrank.platform.dashboard.leads.LeadAnalyticsService;
@@ -40,6 +44,8 @@ import com.flyrank.platform.dashboard.leads.LeadPage;
 import com.flyrank.platform.membership.MembershipRole;
 import com.flyrank.platform.membership.TenantMembership;
 import com.flyrank.platform.membership.TenantMembershipRepository;
+import com.flyrank.platform.notification.EmailNotificationProvider;
+import com.flyrank.platform.notification.WebhookNotificationProvider;
 import com.flyrank.platform.tenant.Tenant;
 import com.flyrank.platform.tenant.TenantRepository;
 import com.flyrank.platform.user.PlatformUser;
@@ -76,6 +82,15 @@ class LeadDashboardTests {
 
     @Autowired
     private LeadAnalyticsService leadAnalyticsService;
+
+    @MockitoBean
+    private AIProvider aiProvider;
+
+    @MockitoBean
+    private EmailNotificationProvider emailNotificationProvider;
+
+    @MockitoBean
+    private WebhookNotificationProvider webhookNotificationProvider;
 
     private final List<UUID> tenantIds = new ArrayList<>();
     private final List<UUID> userIds = new ArrayList<>();
@@ -194,6 +209,81 @@ class LeadDashboardTests {
         assertThatThrownBy(() -> leadManagementService.getLead(
                 second.userId(), second.session(), privateLead))
                 .isInstanceOf(LeadNotFoundException.class);
+    }
+
+    @Test
+    void httpLeadDetailAndCsvExportDoNotExposeAnotherTenantsLead() throws Exception {
+        Fixture leadOwner = fixture("HTTP private tenant");
+        Fixture requestingOwner = fixture("HTTP other tenant");
+        UUID widgetId = createWidget(leadOwner.tenantId(), "Private widget");
+        String privateEmail = "http-private-" + UUID.randomUUID() + "@example.test";
+        UUID privateLead = createSubmission(
+                widgetId, leadOwner.tenantId(), privateEmail, "Private enquiry", "received",
+                OffsetDateTime.now(ZoneOffset.UTC));
+        PlatformUserPrincipal principal = principal(requestingOwner);
+
+        mockMvc.perform(get("/dashboard/submissions/{id}", privateLead)
+                        .session(requestingOwner.session())
+                        .with(user(principal)))
+                .andExpect(status().isNotFound());
+
+        var exportResult = mockMvc.perform(get("/dashboard/submissions/export.csv")
+                        .session(requestingOwner.session())
+                        .with(user(principal))
+                        .param("search", privateEmail))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        mockMvc.perform(asyncDispatch(exportResult))
+                .andExpect(status().isOk())
+                .andExpect(content().string(not(containsString(privateEmail))));
+    }
+
+    @Test
+    void dashboardAllowsAdminAndDeniesMemberOverHttp() throws Exception {
+        Fixture admin = fixture("HTTP admin tenant", MembershipRole.ADMIN);
+        UUID adminWidget = createWidget(admin.tenantId(), "Admin widget");
+        UUID adminLead = createSubmission(
+                adminWidget, admin.tenantId(), "admin-lead@example.test", "Admin enquiry", "received",
+                OffsetDateTime.now(ZoneOffset.UTC));
+        PlatformUserPrincipal adminPrincipal = principal(admin);
+
+        mockMvc.perform(get("/dashboard/submissions")
+                        .session(admin.session())
+                        .with(user(adminPrincipal)))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/dashboard/submissions/{id}", adminLead)
+                        .session(admin.session())
+                        .with(user(adminPrincipal)))
+                .andExpect(status().isOk());
+
+        var adminExport = mockMvc.perform(get("/dashboard/submissions/export.csv")
+                        .session(admin.session())
+                        .with(user(adminPrincipal)))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        mockMvc.perform(asyncDispatch(adminExport))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("admin-lead@example.test")));
+
+        Fixture member = fixture("HTTP member tenant", MembershipRole.MEMBER);
+        UUID memberWidget = createWidget(member.tenantId(), "Member widget");
+        UUID memberLead = createSubmission(
+                memberWidget, member.tenantId(), "member-lead@example.test", "Member enquiry", "received",
+                OffsetDateTime.now(ZoneOffset.UTC));
+        PlatformUserPrincipal memberPrincipal = principal(member);
+
+        mockMvc.perform(get("/dashboard/submissions")
+                        .session(member.session())
+                        .with(user(memberPrincipal)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/dashboard/submissions/{id}", memberLead)
+                        .session(member.session())
+                        .with(user(memberPrincipal)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/dashboard/submissions/export.csv")
+                        .session(member.session())
+                        .with(user(memberPrincipal)))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -372,6 +462,10 @@ class LeadDashboardTests {
     }
 
     private Fixture fixture(String name) {
+        return fixture(name, MembershipRole.OWNER);
+    }
+
+    private Fixture fixture(String name, MembershipRole role) {
         String unique = UUID.randomUUID().toString();
         Tenant tenant = tenantRepository.saveAndFlush(new Tenant(name + " " + unique, "lead-" + unique));
         tenantIds.add(tenant.getId());
@@ -379,11 +473,16 @@ class LeadDashboardTests {
                 "owner-" + unique + "@example.test", "test-password-hash", "Lead dashboard owner"));
         userIds.add(owner.getId());
         TenantMembership membership = new TenantMembership(tenant, owner);
-        membership.setRole(MembershipRole.OWNER);
+        membership.setRole(role);
         membershipRepository.saveAndFlush(membership);
         MockHttpSession session = new MockHttpSession();
         session.setAttribute("activeTenantId", tenant.getId());
         return new Fixture(tenant.getId(), owner.getId(), session);
+    }
+
+    private PlatformUserPrincipal principal(Fixture fixture) {
+        PlatformUser user = userRepository.findById(fixture.userId()).orElseThrow();
+        return new PlatformUserPrincipal(user.getId(), user.getEmail(), user.getPasswordHash());
     }
 
     private UUID createWidget(UUID tenantId, String name) {

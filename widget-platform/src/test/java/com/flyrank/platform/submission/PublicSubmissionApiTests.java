@@ -7,6 +7,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,6 +27,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -39,6 +41,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -58,6 +62,7 @@ import com.flyrank.platform.widget.Widget;
 import com.flyrank.platform.widget.WidgetRepository;
 import com.flyrank.platform.widget.WidgetStatus;
 import com.flyrank.platform.support.TestPostgresDatabaseInitializer;
+import com.flyrank.platform.ai.provider.AIProvider;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -65,7 +70,10 @@ import tools.jackson.databind.node.ObjectNode;
 @SpringBootTest(properties = {
         "app.submissions.rate-limit.max-requests=3",
         "app.submissions.rate-limit.window-seconds=60",
-        "app.notifications.poll-interval-ms=3600000"
+        "app.notifications.poll-interval-ms=3600000",
+        "app.notifications.max-attempts=3",
+        "app.notifications.retry-base-seconds=2",
+        "app.notifications.retry-max-seconds=5"
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -103,6 +111,9 @@ class PublicSubmissionApiTests {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     @MockitoSpyBean
     private NotificationOutboxRepository outboxRepositorySpy;
 
@@ -113,9 +124,13 @@ class PublicSubmissionApiTests {
     private EmailNotificationProvider emailProvider;
 
     @MockitoBean
+    private AIProvider aiProvider;
+
+    @MockitoBean
     private WebhookNotificationProvider webhookProvider;
 
     private final List<UUID> tenantIds = new ArrayList<>();
+    private final List<UUID> userIds = new ArrayList<>();
 
     @BeforeEach
     void resetNotificationProviders() {
@@ -126,6 +141,8 @@ class PublicSubmissionApiTests {
     void cleanUp() {
         tenantRepository.deleteAllById(tenantIds);
         tenantIds.clear();
+        userIds.forEach(userId -> jdbcTemplate.update("DELETE FROM users WHERE id = ?", userId));
+        userIds.clear();
     }
 
     @Test
@@ -181,40 +198,78 @@ class PublicSubmissionApiTests {
     }
 
     @Test
-    void failedDeliveryIsRetriedWithBoundedBackoffAndThenSent() throws Exception {
+    void failedDeliveryUsesBoundedExponentialBackoffAndStopsAtRetryLimit() throws Exception {
         Widget widget = createWidget();
         createOwner(widget.getTenant());
         MvcResult result = submit(widget, "key-delivery-retry", validPayload())
                 .andExpect(status().isCreated())
                 .andReturn();
         UUID submissionId = responseSubmissionId(result);
+        UUID outboxId = outboxIdFor(submissionId);
         doThrow(new IllegalStateException("must not persist sensitive provider details"))
                 .when(emailProvider).send(anyList(), anyString(), anyString());
 
         notificationOutboxWorker.deliverAvailableEvents();
 
         var failedAttempt = jdbcTemplate.queryForMap(
-                "SELECT status, attempts, available_at, last_error FROM notification_outbox WHERE submission_id = ?",
-                submissionId);
+                "SELECT status, attempts, last_error FROM notification_outbox WHERE id = ?", outboxId);
         assertThat(failedAttempt.get("status")).isEqualTo("pending");
         assertThat(failedAttempt.get("attempts")).isEqualTo(1);
-        assertThat(failedAttempt.get("available_at")).isNotNull();
+        assertRetryDelay(outboxId, 2);
         assertThat(failedAttempt.get("last_error")).isEqualTo("NotificationDeliveryException");
         assertThat(failedAttempt.get("last_error").toString())
                 .doesNotContain("sensitive provider details");
 
-        jdbcTemplate.update(
-                "UPDATE notification_outbox SET available_at = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE submission_id = ?",
-                submissionId);
-        reset(emailProvider);
+        makeOutboxAvailable(outboxId);
         notificationOutboxWorker.deliverAvailableEvents();
 
-        var successfulRetry = jdbcTemplate.queryForMap(
-                "SELECT status, attempts, sent_at FROM notification_outbox WHERE submission_id = ?",
-                submissionId);
-        assertThat(successfulRetry.get("status")).isEqualTo("sent");
-        assertThat(successfulRetry.get("attempts")).isEqualTo(2);
-        assertThat(successfulRetry.get("sent_at")).isNotNull();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM notification_outbox WHERE id = ?", String.class, outboxId))
+                .isEqualTo("pending");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT attempts FROM notification_outbox WHERE id = ?", Integer.class, outboxId))
+                .isEqualTo(2);
+        assertRetryDelay(outboxId, 4);
+
+        makeOutboxAvailable(outboxId);
+        notificationOutboxWorker.deliverAvailableEvents();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM notification_outbox WHERE id = ?", String.class, outboxId))
+                .isEqualTo("failed");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT attempts FROM notification_outbox WHERE id = ?", Integer.class, outboxId))
+                .isEqualTo(3);
+        assertRetryDelay(outboxId, 5);
+
+        notificationOutboxWorker.deliverAvailableEvents();
+        verify(emailProvider, times(3)).send(anyList(), anyString(), anyString());
+    }
+
+    @Test
+    void expiredProcessingNotificationIsRecoveredAfterWorkerCrash() throws Exception {
+        Widget widget = createWidget();
+        createOwner(widget.getTenant());
+        UUID submissionId = responseSubmissionId(
+                submit(widget, "key-worker-crash", validPayload()).andExpect(status().isCreated()).andReturn());
+        UUID outboxId = outboxIdFor(submissionId);
+
+        assertThat(notificationOutboxClaimService.claimBatch())
+                .extracting(event -> event.id())
+                .containsExactly(outboxId);
+        jdbcTemplate.update("""
+                UPDATE notification_outbox
+                SET updated_at = CURRENT_TIMESTAMP - INTERVAL '1 hour'
+                WHERE id = ?
+                """, outboxId);
+
+        notificationOutboxWorker.deliverAvailableEvents();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM notification_outbox WHERE id = ?", String.class, outboxId))
+                .isEqualTo("sent");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT attempts FROM notification_outbox WHERE id = ?", Integer.class, outboxId))
+                .isEqualTo(2);
     }
 
     @Test
@@ -247,8 +302,12 @@ class PublicSubmissionApiTests {
     @Test
     void concurrentWorkersClaimEachOutboxEventOnlyOnce() throws Exception {
         Widget widget = createWidget();
-        submit(widget, "key-worker-a", validPayload()).andExpect(status().isCreated());
-        submit(widget, "key-worker-b", validPayload()).andExpect(status().isCreated());
+        UUID firstSubmission = responseSubmissionId(
+                submit(widget, "key-worker-a", validPayload()).andExpect(status().isCreated()).andReturn());
+        UUID secondSubmission = responseSubmissionId(
+                submit(widget, "key-worker-b", validPayload()).andExpect(status().isCreated()).andReturn());
+        UUID firstOutboxId = outboxIdFor(firstSubmission);
+        UUID secondOutboxId = outboxIdFor(secondSubmission);
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -262,9 +321,51 @@ class PublicSubmissionApiTests {
             List<UUID> claimedIds = new ArrayList<>();
             firstBatch.forEach(event -> claimedIds.add(event.id()));
             secondBatch.forEach(event -> claimedIds.add(event.id()));
-            assertThat(claimedIds).hasSize(2).doesNotHaveDuplicates();
+            assertThat(claimedIds).containsExactlyInAnyOrder(firstOutboxId, secondOutboxId);
         } finally {
             start.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentOutboxClaimSkipsAnEligibleRowLockedByAnotherTransaction() throws Exception {
+        Widget widget = createWidget();
+        UUID firstSubmission = responseSubmissionId(
+                submit(widget, "key-locked-outbox-a", validPayload()).andExpect(status().isCreated()).andReturn());
+        UUID secondSubmission = responseSubmissionId(
+                submit(widget, "key-locked-outbox-b", validPayload()).andExpect(status().isCreated()).andReturn());
+        UUID lockedOutboxId = outboxIdFor(firstSubmission);
+        UUID expectedOutboxId = outboxIdFor(secondSubmission);
+        jdbcTemplate.update("""
+                UPDATE notification_outbox
+                SET available_at = CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                WHERE id = ?
+                """, lockedOutboxId);
+        jdbcTemplate.update("""
+                UPDATE notification_outbox
+                SET available_at = CURRENT_TIMESTAMP - INTERVAL '1 minute'
+                WHERE id = ?
+                """, expectedOutboxId);
+
+        CountDownLatch lockAcquired = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        Future<?> lockHolder = executor.submit(
+                () -> holdOutboxRowLock(lockedOutboxId, lockAcquired, releaseLock));
+        Future<List<com.flyrank.platform.notification.ClaimedNotification>> claim = null;
+        try {
+            assertThat(lockAcquired.await(5, TimeUnit.SECONDS)).isTrue();
+            claim = executor.submit(notificationOutboxClaimService::claimBatch);
+            List<com.flyrank.platform.notification.ClaimedNotification> claimed =
+                    claim.get(2, TimeUnit.SECONDS);
+            assertThat(claimed).extracting(event -> event.id()).containsExactly(expectedOutboxId);
+        } finally {
+            releaseLock.countDown();
+            lockHolder.get(5, TimeUnit.SECONDS);
+            if (claim != null && !claim.isDone()) {
+                claim.get(5, TimeUnit.SECONDS);
+            }
             executor.shutdownNow();
         }
     }
@@ -391,6 +492,46 @@ class PublicSubmissionApiTests {
     }
 
     @Test
+    void concurrentHttpReplaysPersistExactlyOneSubmissionAndOutboxEvent() throws Exception {
+        Widget widget = createWidget();
+        String idempotencyKey = "key-concurrent-http-replay";
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() ->
+                    submitHttpAfterBarrier(widget, idempotencyKey, ready, start));
+            var second = executor.submit(() ->
+                    submitHttpAfterBarrier(widget, idempotencyKey, ready, start));
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            MvcResult firstResponse = first.get(10, TimeUnit.SECONDS);
+            MvcResult secondResponse = second.get(10, TimeUnit.SECONDS);
+            assertThat(List.of(firstResponse.getResponse().getStatus(), secondResponse.getResponse().getStatus()))
+                    .containsExactlyInAnyOrder(201, 200);
+            String firstId = objectMapper.readTree(firstResponse.getResponse().getContentAsString())
+                    .get("id").asString();
+            String secondId = objectMapper.readTree(secondResponse.getResponse().getContentAsString())
+                    .get("id").asString();
+            assertThat(firstId).isEqualTo(secondId);
+
+            UUID submissionId = UUID.fromString(firstId);
+            assertThat(jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM submissions
+                    WHERE tenant_id = ? AND widget_id = ? AND idempotency_key = ?
+                    """, Integer.class, widget.getTenant().getId(), widget.getId(), idempotencyKey)).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM notification_outbox
+                    WHERE tenant_id = ? AND submission_id = ?
+                    """, Integer.class, widget.getTenant().getId(), submissionId)).isEqualTo(1);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void submissionUsesLatestCommittedWidgetConfiguration() throws Exception {
         Widget widget = createWidget();
         ObjectNode updatedConfiguration = (ObjectNode) widget.getConfiguration().deepCopy();
@@ -474,14 +615,21 @@ class PublicSubmissionApiTests {
     @Test
     void outboxFailureRollsBackSubmission() throws Exception {
         Widget widget = createWidget();
-        long submissionsBefore = submissionRepository.count();
+        long submissionsBefore = countTenantSubmissions(widget.getTenant().getId());
+        long outboxBefore = countTenantOutbox(widget.getTenant().getId());
         doThrow(new DataIntegrityViolationException("simulated outbox failure"))
                 .when(outboxRepositorySpy).saveAndFlush(any(NotificationOutbox.class));
 
         submit(widget, "key-rollback", validPayload())
                 .andExpect(status().isInternalServerError());
 
-        assertThat(submissionRepository.count()).isEqualTo(submissionsBefore);
+        verify(outboxRepositorySpy).saveAndFlush(any(NotificationOutbox.class));
+        assertThat(countTenantSubmissions(widget.getTenant().getId())).isEqualTo(submissionsBefore);
+        assertThat(countTenantOutbox(widget.getTenant().getId())).isEqualTo(outboxBefore);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM submissions
+                WHERE tenant_id = ? AND widget_id = ? AND idempotency_key = 'key-rollback'
+                """, Integer.class, widget.getTenant().getId(), widget.getId())).isZero();
     }
 
     @Test
@@ -519,6 +667,7 @@ class PublicSubmissionApiTests {
                 """,
                 UUID.class,
                 ownerEmail);
+        userIds.add(userId);
         jdbcTemplate.update(
                 "INSERT INTO tenant_memberships (tenant_id, user_id, role) VALUES (?, ?, 'owner')",
                 tenant.getId(),
@@ -555,6 +704,78 @@ class PublicSubmissionApiTests {
                 widget.getId(),
                 idempotencyKey,
                 objectMapper.readTree(validPayload()));
+    }
+
+    private MvcResult submitHttpAfterBarrier(
+            Widget widget,
+            String idempotencyKey,
+            CountDownLatch ready,
+            CountDownLatch start) throws Exception {
+        ready.countDown();
+        if (!start.await(5, TimeUnit.SECONDS)) {
+            throw new AssertionError("Timed out waiting to start concurrent HTTP submissions");
+        }
+        return submit(widget, idempotencyKey, validPayload()).andReturn();
+    }
+
+    private void holdOutboxRowLock(
+            UUID outboxId,
+            CountDownLatch lockAcquired,
+            CountDownLatch releaseLock) {
+        new TransactionTemplate(transactionManager).executeWithoutResult(transactionStatus -> {
+            UUID locked = jdbcTemplate.queryForObject(
+                    "SELECT id FROM notification_outbox WHERE id = ? FOR UPDATE",
+                    UUID.class,
+                    outboxId);
+            assertThat(locked).isEqualTo(outboxId);
+            lockAcquired.countDown();
+            awaitLockRelease(releaseLock);
+        });
+    }
+
+    private void awaitLockRelease(CountDownLatch releaseLock) {
+        try {
+            if (!releaseLock.await(10, TimeUnit.SECONDS)) {
+                throw new AssertionError("Timed out waiting to release the notification row lock");
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Notification row-lock test was interrupted", exception);
+        }
+    }
+
+    private UUID outboxIdFor(UUID submissionId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM notification_outbox WHERE submission_id = ?",
+                UUID.class,
+                submissionId);
+    }
+
+    private void assertRetryDelay(UUID outboxId, long expectedSeconds) {
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT EXTRACT(EPOCH FROM (available_at - updated_at))::numeric
+                FROM notification_outbox
+                WHERE id = ?
+                """, java.math.BigDecimal.class, outboxId))
+                .isEqualByComparingTo(Long.toString(expectedSeconds));
+    }
+
+    private void makeOutboxAvailable(UUID outboxId) {
+        jdbcTemplate.update("""
+                UPDATE notification_outbox
+                SET available_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
+                WHERE id = ?
+                """, outboxId);
+    }
+
+    private long countTenantSubmissions(UUID tenantId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM submissions WHERE tenant_id = ?", Long.class, tenantId);
+    }
+
+    private long countTenantOutbox(UUID tenantId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM notification_outbox WHERE tenant_id = ?", Long.class, tenantId);
     }
 
     private Widget createWidget() throws Exception {

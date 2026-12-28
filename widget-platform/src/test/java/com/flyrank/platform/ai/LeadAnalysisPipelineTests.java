@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
@@ -29,6 +30,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.flyrank.platform.ai.analysis.ClaimedLeadAnalysis;
 import com.flyrank.platform.ai.analysis.LeadAnalysisClaimService;
@@ -41,6 +44,8 @@ import com.flyrank.platform.ai.analysis.HistoricalLeadAnalysisBackfillService;
 import com.flyrank.platform.ai.provider.AIProvider;
 import com.flyrank.platform.ai.provider.AIRequest;
 import com.flyrank.platform.ai.provider.AIResponse;
+import com.flyrank.platform.notification.EmailNotificationProvider;
+import com.flyrank.platform.notification.WebhookNotificationProvider;
 import com.flyrank.platform.tenant.Tenant;
 import com.flyrank.platform.tenant.TenantRepository;
 import com.flyrank.platform.widget.Widget;
@@ -114,8 +119,17 @@ class LeadAnalysisPipelineTests {
     @Autowired
     private LeadAnalysisLeaseService leaseService;
 
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     @MockitoBean
     private AIProvider aiProvider;
+
+    @MockitoBean
+    private EmailNotificationProvider emailNotificationProvider;
+
+    @MockitoBean
+    private WebhookNotificationProvider webhookNotificationProvider;
 
     private final List<UUID> tenantIds = new ArrayList<>();
     private final List<UUID> userIds = new ArrayList<>();
@@ -268,13 +282,15 @@ class LeadAnalysisPipelineTests {
         Tenant tenant = createTenant();
         enableAi(tenant, "0.000006");
         Widget widget = createWidget(tenant);
-        createSubmission(widget, "lead-budget-a");
-        createSubmission(widget, "lead-budget-b");
+        UUID firstSubmission = createSubmission(widget, "lead-budget-a");
+        UUID secondSubmission = createSubmission(widget, "lead-budget-b");
         List<ClaimedLeadAnalysis> jobs = claimService.claimBatch();
         List<ClaimedLeadAnalysis> otherBatch = claimService.claimBatch();
         List<ClaimedLeadAnalysis> allJobs = new ArrayList<>(jobs);
         allJobs.addAll(otherBatch);
         assertThat(allJobs).hasSize(2);
+        assertThat(allJobs).extracting(ClaimedLeadAnalysis::submissionId)
+                .containsExactlyInAnyOrder(firstSubmission, secondSubmission);
 
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
@@ -307,8 +323,10 @@ class LeadAnalysisPipelineTests {
         Tenant secondTenant = createTenant();
         enableAi(firstTenant, "1.000000");
         enableAi(secondTenant, "1.000000");
-        createSubmission(createWidget(firstTenant), "lead-tenant-a");
-        createSubmission(createWidget(secondTenant), "lead-tenant-b");
+        UUID firstSubmission = createSubmission(createWidget(firstTenant), "lead-tenant-a");
+        UUID secondSubmission = createSubmission(createWidget(secondTenant), "lead-tenant-b");
+        UUID firstJobId = analysisIdFor(firstSubmission);
+        UUID secondJobId = analysisIdFor(secondSubmission);
 
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
@@ -322,11 +340,57 @@ class LeadAnalysisPipelineTests {
             claimed.addAll(first.get(10, TimeUnit.SECONDS));
             claimed.addAll(second.get(10, TimeUnit.SECONDS));
 
-            assertThat(claimed).hasSize(2);
-            assertThat(claimed.stream().map(ClaimedLeadAnalysis::id).distinct()).hasSize(2);
-            assertThat(claimed.stream().map(ClaimedLeadAnalysis::tenantId).distinct()).hasSize(2);
+            assertThat(claimed).extracting(ClaimedLeadAnalysis::id)
+                    .containsExactlyInAnyOrder(firstJobId, secondJobId);
+            assertThat(claimed).extracting(ClaimedLeadAnalysis::submissionId)
+                    .containsExactlyInAnyOrder(firstSubmission, secondSubmission);
+            assertThat(claimed).extracting(ClaimedLeadAnalysis::tenantId)
+                    .containsExactlyInAnyOrder(firstTenant.getId(), secondTenant.getId());
         } finally {
             start.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentAnalysisClaimSkipsAnEligibleRowLockedByAnotherTransaction() throws Exception {
+        Tenant tenant = createTenant();
+        enableAi(tenant, "1.000000");
+        Widget widget = createWidget(tenant);
+        UUID lockedSubmission = createSubmission(widget, "lead-locked-claim-a");
+        UUID expectedSubmission = createSubmission(widget, "lead-locked-claim-b");
+        UUID lockedJobId = analysisIdFor(lockedSubmission);
+        UUID expectedJobId = analysisIdFor(expectedSubmission);
+        jdbcTemplate.update("""
+                UPDATE lead_analysis
+                SET available_at = CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                WHERE id = ?
+                """, lockedJobId);
+        jdbcTemplate.update("""
+                UPDATE lead_analysis
+                SET available_at = CURRENT_TIMESTAMP - INTERVAL '1 minute'
+                WHERE id = ?
+                """, expectedJobId);
+
+        CountDownLatch lockAcquired = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        Future<?> lockHolder = executor.submit(
+                () -> holdAnalysisRowLock(lockedJobId, lockAcquired, releaseLock));
+        Future<List<ClaimedLeadAnalysis>> claim = null;
+        try {
+            assertThat(lockAcquired.await(5, TimeUnit.SECONDS)).isTrue();
+            claim = executor.submit(claimService::claimBatch);
+            List<ClaimedLeadAnalysis> claimed = claim.get(2, TimeUnit.SECONDS);
+            assertThat(claimed).extracting(ClaimedLeadAnalysis::id).containsExactly(expectedJobId);
+            assertThat(claimed).extracting(ClaimedLeadAnalysis::submissionId)
+                    .containsExactly(expectedSubmission);
+        } finally {
+            releaseLock.countDown();
+            lockHolder.get(5, TimeUnit.SECONDS);
+            if (claim != null && !claim.isDone()) {
+                claim.get(5, TimeUnit.SECONDS);
+            }
             executor.shutdownNow();
         }
     }
@@ -453,6 +517,35 @@ class LeadAnalysisPipelineTests {
             throw new AssertionError("Timed out waiting to start concurrent worker claims");
         }
         return claimService.claimBatch();
+    }
+
+    private void holdAnalysisRowLock(
+            UUID analysisId,
+            CountDownLatch lockAcquired,
+            CountDownLatch releaseLock) {
+        new TransactionTemplate(transactionManager).executeWithoutResult(transactionStatus -> {
+            UUID locked = jdbcTemplate.queryForObject(
+                    "SELECT id FROM lead_analysis WHERE id = ? FOR UPDATE",
+                    UUID.class,
+                    analysisId);
+            assertThat(locked).isEqualTo(analysisId);
+            lockAcquired.countDown();
+            try {
+                if (!releaseLock.await(10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("Timed out waiting to release the analysis row lock");
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Analysis row-lock test was interrupted", exception);
+            }
+        });
+    }
+
+    private UUID analysisIdFor(UUID submissionId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM lead_analysis WHERE submission_id = ?",
+                UUID.class,
+                submissionId);
     }
 
     private Tenant createTenant() {

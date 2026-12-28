@@ -141,6 +141,7 @@ class PlatformWorkflowIntegrationTests {
 
         mockMvc.perform(post("/logout").session(session).with(csrf()))
                 .andExpect(status().is3xxRedirection());
+        assertThat(session.isInvalid()).isTrue();
 
         mockMvc.perform(get("/dashboard"))
                 .andExpect(status().is3xxRedirection());
@@ -150,6 +151,20 @@ class PlatformWorkflowIntegrationTests {
     void ownerCanCreateUpdateAndPublishWidgetConfiguration() throws Exception {
         Owner owner = registerOwner();
         MockHttpSession session = selectTenant(login(owner.email()), owner.tenant());
+
+        mockMvc.perform(post("/tenant/select")
+                        .session(session)
+                        .param("tenantId", owner.tenant().getId().toString()))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/widgets")
+                        .session(session)
+                        .with(csrf().useInvalidToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Invalid CSRF","slug":"invalid-csrf","configuration":%s}
+                                """.formatted(CONFIGURATION)))
+                .andExpect(status().isForbidden());
 
         MvcResult created = mockMvc.perform(post("/api/v1/widgets")
                         .session(session)
