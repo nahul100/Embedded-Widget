@@ -116,9 +116,11 @@ public class LeadAnalyticsService {
                 """, parameters);
 
         Map<String, Object> analysisCounts = jdbcTemplate.queryForMap("""
-                SELECT COUNT(a.id) AS total,
-                       COUNT(*) FILTER (WHERE a.status = 'COMPLETED') AS completed,
-                       COUNT(*) FILTER (WHERE a.status = 'FAILED') AS failed
+                SELECT COUNT(*) FILTER (WHERE a.status = 'COMPLETED') AS completed,
+                       COUNT(*) FILTER (WHERE a.status = 'FAILED') AS failed,
+                       COUNT(*) FILTER (WHERE a.status = 'PENDING') AS pending,
+                       COUNT(*) FILTER (WHERE a.status = 'PROCESSING') AS processing,
+                       COUNT(*) FILTER (WHERE a.status = 'SKIPPED') AS skipped
                 FROM submissions s
                 LEFT JOIN lead_analysis a
                   ON a.tenant_id = s.tenant_id AND a.submission_id = s.id
@@ -126,11 +128,16 @@ public class LeadAnalyticsService {
                   AND s.submitted_at >= :fromInclusive
                   AND s.submitted_at < :toExclusive
                 """, parameters);
-        long periodTotal = ((Number) analysisCounts.get("total")).longValue();
+        long completed = ((Number) analysisCounts.get("completed")).longValue();
+        long failed = ((Number) analysisCounts.get("failed")).longValue();
+        long terminalTotal = completed + failed;
         double completionRate = percentage(
-                ((Number) analysisCounts.get("completed")).longValue(), periodTotal);
+                completed, terminalTotal);
         double failureRate = percentage(
-                ((Number) analysisCounts.get("failed")).longValue(), periodTotal);
+                failed, terminalTotal);
+        long pending = ((Number) analysisCounts.get("pending")).longValue();
+        long processing = ((Number) analysisCounts.get("processing")).longValue();
+        long skipped = ((Number) analysisCounts.get("skipped")).longValue();
 
         return new LeadAnalytics(
                 from,
@@ -143,7 +150,10 @@ public class LeadAnalyticsService {
                 priorities,
                 categories,
                 completionRate,
-                failureRate);
+                failureRate,
+                pending,
+                processing,
+                skipped);
     }
 
     private List<DailyLeadCount> dailyCounts(

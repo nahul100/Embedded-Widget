@@ -42,6 +42,9 @@
         <section class="card"><span>New in selected period</span><strong th:text="${analytics.newSubmissions}"></strong></section>
         <section class="card"><span>AI completion rate</span><strong th:text="|${analytics.analysisCompletionRate}%|"></strong></section>
         <section class="card"><span>AI failure rate</span><strong th:text="|${analytics.analysisFailureRate}%|"></strong></section>
+        <section class="card"><span>AI pending</span><strong th:text="${analytics.aiPendingCount}"></strong></section>
+        <section class="card"><span>AI processing</span><strong th:text="${analytics.aiProcessingCount}"></strong></section>
+        <section class="card"><span>AI skipped</span><strong th:text="${analytics.aiSkippedCount}"></strong></section>
     </div>
     <div class="charts">
         <section>

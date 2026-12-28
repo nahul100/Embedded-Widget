@@ -14,5 +14,8 @@ public record LeadAnalytics(
         List<ChartSlice> aiPriorities,
         List<ChartSlice> aiCategories,
         double analysisCompletionRate,
-        double analysisFailureRate) {
+        double analysisFailureRate,
+        long aiPendingCount,
+        long aiProcessingCount,
+        long aiSkippedCount) {
 }

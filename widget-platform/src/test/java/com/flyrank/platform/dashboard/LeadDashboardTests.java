@@ -116,9 +116,18 @@ class LeadDashboardTests {
                 "Need help", "received", today.atStartOfDay().atOffset(ZoneOffset.UTC));
         UUID failed = createSubmission(widgetId, fixture.tenantId(), "two@example.test",
                 "Request pricing", "processed", today.minusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC));
+        UUID pending = createSubmission(widgetId, fixture.tenantId(), "pending@example.test",
+                "Pending enquiry", "received", today.atStartOfDay().atOffset(ZoneOffset.UTC));
+        UUID processing = createSubmission(widgetId, fixture.tenantId(), "processing@example.test",
+                "Processing enquiry", "processing", today.minusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC));
+        UUID skipped = createSubmission(widgetId, fixture.tenantId(), "skipped@example.test",
+                "Skipped enquiry", "received", today.atStartOfDay().atOffset(ZoneOffset.UTC));
         insertAnalysis(fixture.tenantId(), completed, "COMPLETED",
                 "{\"category\":\"Support\",\"intent\":\"Help\",\"summary\":\"Asked for help\",\"priority\":\"HIGH\"}");
         insertAnalysis(fixture.tenantId(), failed, "FAILED", null);
+        insertAnalysis(fixture.tenantId(), pending, "PENDING", null);
+        insertAnalysis(fixture.tenantId(), processing, "PROCESSING", null);
+        insertAnalysis(fixture.tenantId(), skipped, "SKIPPED", null);
 
         LeadFilters unqueued = new LeadFilters("", null, today.minusDays(2), today,
                 "", "", "", "NOT_QUEUED", "DESC");
@@ -135,12 +144,15 @@ class LeadDashboardTests {
 
         LeadAnalytics analytics = leadAnalyticsService.getAnalytics(
                 fixture.userId(), fixture.session(), today.minusDays(1), today);
-        assertThat(analytics.totalSubmissions()).isEqualTo(2);
-        assertThat(analytics.newSubmissions()).isEqualTo(2);
+        assertThat(analytics.totalSubmissions()).isEqualTo(5);
+        assertThat(analytics.newSubmissions()).isEqualTo(5);
         assertThat(analytics.analysisCompletionRate()).isEqualTo(50.0);
         assertThat(analytics.analysisFailureRate()).isEqualTo(50.0);
+        assertThat(analytics.aiPendingCount()).isEqualTo(1);
+        assertThat(analytics.aiProcessingCount()).isEqualTo(1);
+        assertThat(analytics.aiSkippedCount()).isEqualTo(1);
         assertThat(analytics.dailyLeads()).hasSize(2)
-                .extracting(day -> day.count()).containsExactly(1L, 1L);
+                .extracting(day -> day.count()).containsExactly(2L, 3L);
         assertThat(analytics.aiPriorities()).singleElement()
                 .extracting(slice -> slice.label()).isEqualTo("HIGH");
 
@@ -148,6 +160,10 @@ class LeadDashboardTests {
                 fixture.userId(), fixture.session(), today.plusDays(2), today.plusDays(3));
         assertThat(empty.newSubmissions()).isZero();
         assertThat(empty.analysisCompletionRate()).isZero();
+        assertThat(empty.analysisFailureRate()).isZero();
+        assertThat(empty.aiPendingCount()).isZero();
+        assertThat(empty.aiProcessingCount()).isZero();
+        assertThat(empty.aiSkippedCount()).isZero();
         assertThat(empty.dailyLeads()).extracting(day -> day.count()).containsExactly(0L, 0L);
     }
 
