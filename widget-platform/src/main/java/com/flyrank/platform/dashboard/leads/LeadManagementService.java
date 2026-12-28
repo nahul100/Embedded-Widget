@@ -7,6 +7,7 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -77,36 +78,75 @@ public class LeadManagementService {
             UUID userId,
             HttpSession session,
             LeadFilters requestedFilters,
-            int requestedPage,
+            String cursorToken,
             int requestedSize) {
         Tenant tenant = accessService.requireOwnerOrAdmin(userId, session);
         LeadFilters filters = requestedFilters.normalized();
-        int page = Math.max(0, requestedPage);
         int size = requestedSize == 10 || requestedSize == 20
                 || requestedSize == 50 || requestedSize == 100
                 ? requestedSize : 20;
 
-        MapSqlParameterSource parameters = LeadSql.parameters(tenant.getId(), filters);
-        String where = LeadSql.where(filters);
-        Long total = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM submissions s "
-                        + "LEFT JOIN widgets w ON w.tenant_id = s.tenant_id AND w.id = s.widget_id "
-                        + "LEFT JOIN lead_analysis a ON a.tenant_id = s.tenant_id AND a.submission_id = s.id "
-                        + "WHERE " + where,
-                parameters,
-                Long.class);
+        LeadCursor cursor = cursorToken == null || cursorToken.isBlank()
+                ? null
+                : LeadCursor.decode(cursorToken);
+        boolean movingBackward = cursor != null
+                && cursor.direction() == LeadCursor.Direction.BEFORE;
+        List<LeadListItem> leads = new ArrayList<>(
+                queryLeads(tenant.getId(), filters, size + 1, cursor));
+        boolean hasExtra = leads.size() > size;
+        if (hasExtra) {
+            leads.remove(leads.size() - 1);
+        }
+        if (movingBackward) {
+            Collections.reverse(leads);
+        }
 
-        long offset = (long) page * size;
-        parameters.addValue("limit", size).addValue("offset", offset);
-        List<LeadListItem> leads = jdbcTemplate.query(
+        boolean hasPrevious = movingBackward ? hasExtra : cursor != null;
+        boolean hasNext = movingBackward ? cursor != null : hasExtra;
+        String previousCursor = hasPrevious && !leads.isEmpty()
+                ? cursorFor(leads.getFirst(), LeadCursor.Direction.BEFORE)
+                : null;
+        String nextCursor = hasNext && !leads.isEmpty()
+                ? cursorFor(leads.getLast(), LeadCursor.Direction.AFTER)
+                : null;
+        return new LeadPage(
+                leads, size, hasPrevious, hasNext, previousCursor, nextCursor);
+    }
+
+    private List<LeadListItem> queryLeads(
+            UUID tenantId,
+            LeadFilters filters,
+            int limit,
+            LeadCursor cursor) {
+        MapSqlParameterSource parameters = LeadSql.parameters(tenantId, filters)
+                .addValue("limit", limit);
+        String where = LeadSql.where(filters);
+        if (cursor != null) {
+            boolean forward = cursor.direction() == LeadCursor.Direction.AFTER;
+            boolean descending = filters.sort().equals("DESC");
+            boolean cursorLessThan = descending == forward;
+            where += " AND (s.submitted_at, s.id) "
+                    + (cursorLessThan ? "<" : ">")
+                    + " (:cursorSubmittedAt, :cursorId)";
+            parameters.addValue("cursorSubmittedAt", cursor.submittedAt())
+                    .addValue("cursorId", cursor.id());
+        }
+
+        boolean reverseQuery = cursor != null
+                && cursor.direction() == LeadCursor.Direction.BEFORE;
+        String order = reverseQuery
+                ? (filters.sort().equals("DESC") ? "ASC" : "DESC")
+                : filters.sort();
+        return jdbcTemplate.query(
                 LEAD_SELECT + " WHERE " + where
-                        + " ORDER BY s.submitted_at " + filters.sort() + ", s.id "
-                        + filters.sort() + " LIMIT :limit OFFSET :offset",
+                        + " ORDER BY s.submitted_at " + order + ", s.id " + order
+                        + " LIMIT :limit",
                 parameters,
                 leadRowMapper());
-        long count = total == null ? 0 : total;
-        int totalPages = count == 0 ? 0 : (int) Math.min(Integer.MAX_VALUE, (count + size - 1) / size);
-        return new LeadPage(leads, page, size, count, totalPages);
+    }
+
+    private String cursorFor(LeadListItem lead, LeadCursor.Direction direction) {
+        return new LeadCursor(lead.submittedAt(), lead.id(), direction).encode();
     }
 
     @Transactional(readOnly = true)
@@ -168,17 +208,10 @@ public class LeadManagementService {
         writer.write("submitted_at,submission_status,widget_name,customer_name,customer_email,customer_phone,analysis_status,category,intent,summary,priority,enquiry_text");
         writer.newLine();
 
-        MapSqlParameterSource parameters = LeadSql.parameters(tenantId, filters);
-        String where = LeadSql.where(filters);
-        int offset = 0;
+        LeadCursor cursor = null;
         while (true) {
-            parameters.addValue("limit", EXPORT_BATCH_SIZE).addValue("offset", offset);
-            List<LeadListItem> leads = jdbcTemplate.query(
-                    LEAD_SELECT + " WHERE " + where
-                            + " ORDER BY s.submitted_at " + filters.sort() + ", s.id "
-                            + filters.sort() + " LIMIT :limit OFFSET :offset",
-                    parameters,
-                    leadRowMapper());
+            List<LeadListItem> leads = queryLeads(
+                    tenantId, filters, EXPORT_BATCH_SIZE, cursor);
             for (LeadListItem lead : leads) {
                 writer.write(csvRow(
                         lead.submittedAt(),
@@ -197,7 +230,9 @@ public class LeadManagementService {
             if (leads.size() < EXPORT_BATCH_SIZE) {
                 break;
             }
-            offset += EXPORT_BATCH_SIZE;
+            LeadListItem lastLead = leads.getLast();
+            cursor = new LeadCursor(
+                    lastLead.submittedAt(), lastLead.id(), LeadCursor.Direction.AFTER);
         }
         writer.flush();
     }

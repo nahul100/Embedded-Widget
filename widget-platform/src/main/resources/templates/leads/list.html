@@ -86,7 +86,7 @@
             <a th:href="@{/dashboard/submissions}">Clear</a>
         </div>
     </form>
-    <p class="muted" th:text="|${leadPage.totalElements} lead(s)|"></p>
+    <p class="muted" th:text="|Showing ${leadPage.leads.size()} lead(s) on this page|"></p>
     <p th:if="${leadPage.leads.isEmpty()}">No leads match these filters.</p>
     <div class="table-wrap" th:if="${!leadPage.leads.isEmpty()}">
         <table>
@@ -119,12 +119,11 @@
             </tbody>
         </table>
     </div>
-    <div class="pagination" th:if="${leadPage.totalPages > 0}">
-        <a th:if="${leadPage.page > 0}"
-           th:href="@{/dashboard/submissions(page=${leadPage.page - 1},size=${leadPage.size},search=${filters.search},widgetId=${filters.widgetId},fromDate=${filters.fromDate},toDate=${filters.toDate},submissionStatus=${filters.submissionStatus},category=${filters.category},priority=${filters.priority},analysisStatus=${filters.analysisStatus},sort=${filters.sort})}">Previous</a>
-        <span th:text="|Page ${leadPage.page + 1} of ${leadPage.totalPages}|"></span>
-        <a th:if="${leadPage.page + 1 < leadPage.totalPages}"
-           th:href="@{/dashboard/submissions(page=${leadPage.page + 1},size=${leadPage.size},search=${filters.search},widgetId=${filters.widgetId},fromDate=${filters.fromDate},toDate=${filters.toDate},submissionStatus=${filters.submissionStatus},category=${filters.category},priority=${filters.priority},analysisStatus=${filters.analysisStatus},sort=${filters.sort})}">Next</a>
+    <div class="pagination" th:if="${leadPage.hasPrevious or leadPage.hasNext}">
+        <a th:if="${leadPage.hasPrevious}"
+           th:href="@{/dashboard/submissions(cursor=${leadPage.previousCursor},size=${leadPage.size},search=${filters.search},widgetId=${filters.widgetId},fromDate=${filters.fromDate},toDate=${filters.toDate},submissionStatus=${filters.submissionStatus},category=${filters.category},priority=${filters.priority},analysisStatus=${filters.analysisStatus},sort=${filters.sort})}">Previous</a>
+        <a th:if="${leadPage.hasNext}"
+           th:href="@{/dashboard/submissions(cursor=${leadPage.nextCursor},size=${leadPage.size},search=${filters.search},widgetId=${filters.widgetId},fromDate=${filters.fromDate},toDate=${filters.toDate},submissionStatus=${filters.submissionStatus},category=${filters.category},priority=${filters.priority},analysisStatus=${filters.analysisStatus},sort=${filters.sort})}">Next</a>
         <a th:href="@{/dashboard/submissions/export.csv(search=${filters.search},widgetId=${filters.widgetId},fromDate=${filters.fromDate},toDate=${filters.toDate},submissionStatus=${filters.submissionStatus},category=${filters.category},priority=${filters.priority},analysisStatus=${filters.analysisStatus},sort=${filters.sort})}">Export filtered CSV</a>
     </div>
 </main>

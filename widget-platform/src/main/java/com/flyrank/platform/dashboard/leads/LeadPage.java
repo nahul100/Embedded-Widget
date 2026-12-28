@@ -4,8 +4,9 @@ import java.util.List;
 
 public record LeadPage(
         List<LeadListItem> leads,
-        int page,
         int size,
-        long totalElements,
-        int totalPages) {
+        boolean hasPrevious,
+        boolean hasNext,
+        String previousCursor,
+        String nextCursor) {
 }

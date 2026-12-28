@@ -98,11 +98,11 @@ class LeadDashboardTests {
         LeadFilters filters = new LeadFilters(
                 "alice@example.test", widgetId, today.minusDays(1), today,
                 "received", "", "", "", "DESC");
-        LeadPage result = leadManagementService.getLeads(fixture.userId(), fixture.session(), filters, 0, 1);
+        LeadPage result = leadManagementService.getLeads(fixture.userId(), fixture.session(), filters, null, 20);
 
-        assertThat(result.totalElements()).isEqualTo(1);
-        assertThat(result.totalPages()).isEqualTo(1);
         assertThat(result.leads()).hasSize(1);
+        assertThat(result.hasPrevious()).isFalse();
+        assertThat(result.hasNext()).isFalse();
         assertThat(result.leads().getFirst().id()).isEqualTo(first);
         assertThat(result.leads().getFirst().analysisStatus()).isEqualTo("NOT_QUEUED");
     }
@@ -132,11 +132,11 @@ class LeadDashboardTests {
         LeadFilters unqueued = new LeadFilters("", null, today.minusDays(2), today,
                 "", "", "", "NOT_QUEUED", "DESC");
         LeadPage noMissingRows = leadManagementService.getLeads(
-                fixture.userId(), fixture.session(), unqueued, 0, 20);
+                fixture.userId(), fixture.session(), unqueued, null, 20);
         LeadFilters failedFilter = new LeadFilters("", null, today.minusDays(2), today,
                 "", "", "", "FAILED", "DESC");
         LeadPage failedRows = leadManagementService.getLeads(
-                fixture.userId(), fixture.session(), failedFilter, 0, 20);
+                fixture.userId(), fixture.session(), failedFilter, null, 20);
 
         assertThat(noMissingRows.leads()).isEmpty();
         assertThat(failedRows.leads()).hasSize(1);
@@ -178,15 +178,86 @@ class LeadDashboardTests {
         LeadFilters filters = new LeadFilters("", null, LocalDate.now(ZoneOffset.UTC).minusDays(1),
                 LocalDate.now(ZoneOffset.UTC), "", "", "", "", "DESC");
         LeadPage secondPage = leadManagementService.getLeads(
-                second.userId(), second.session(), filters, 0, 20);
+                second.userId(), second.session(), filters, null, 20);
         LeadAnalytics secondAnalytics = leadAnalyticsService.getAnalytics(
                 second.userId(), second.session(), filters.fromDate(), filters.toDate());
 
-        assertThat(secondPage.totalElements()).isZero();
+        assertThat(secondPage.leads()).isEmpty();
         assertThat(secondAnalytics.totalSubmissions()).isZero();
         assertThatThrownBy(() -> leadManagementService.getLead(
                 second.userId(), second.session(), privateLead))
                 .isInstanceOf(LeadNotFoundException.class);
+    }
+
+    @Test
+    void cursorPaginationTraversesTiedTimestampsAndSupportsPreviousNavigation() {
+        Fixture fixture = fixture("Cursor tenant");
+        UUID widgetId = createWidget(fixture.tenantId(), "Contact");
+        OffsetDateTime submittedAt = OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1);
+        for (int index = 0; index < 21; index++) {
+            createSubmission(widgetId, fixture.tenantId(), "cursor-" + index + "@example.test",
+                    "Cursor lead " + index, "received", submittedAt);
+        }
+
+        LeadFilters filters = new LeadFilters("", widgetId, LocalDate.now(ZoneOffset.UTC).minusDays(1),
+                LocalDate.now(ZoneOffset.UTC), "", "", "", "", "DESC");
+        LeadPage firstPage = leadManagementService.getLeads(
+                fixture.userId(), fixture.session(), filters, null, 10);
+        LeadPage secondPage = leadManagementService.getLeads(
+                fixture.userId(), fixture.session(), filters, firstPage.nextCursor(), 10);
+        LeadPage thirdPage = leadManagementService.getLeads(
+                fixture.userId(), fixture.session(), filters, secondPage.nextCursor(), 10);
+        LeadPage previousPage = leadManagementService.getLeads(
+                fixture.userId(), fixture.session(), filters, secondPage.previousCursor(), 10);
+
+        assertThat(firstPage.leads()).hasSize(10);
+        assertThat(firstPage.hasPrevious()).isFalse();
+        assertThat(firstPage.hasNext()).isTrue();
+        assertThat(secondPage.leads()).hasSize(10);
+        assertThat(secondPage.hasPrevious()).isTrue();
+        assertThat(secondPage.hasNext()).isTrue();
+        assertThat(thirdPage.leads()).hasSize(1);
+        assertThat(thirdPage.hasNext()).isFalse();
+        assertThat(previousPage.leads()).extracting(lead -> lead.id())
+                .containsExactlyElementsOf(firstPage.leads().stream().map(lead -> lead.id()).toList());
+        assertThat(java.util.stream.Stream.of(firstPage, secondPage, thirdPage)
+                .flatMap(page -> page.leads().stream())
+                .map(lead -> lead.id())
+                .distinct())
+                .hasSize(21);
+    }
+
+    @Test
+    void csvExportFetchesAcrossKeysetBatchesWithoutSkippingRows() throws Exception {
+        Fixture fixture = fixture("CSV cursor tenant");
+        UUID widgetId = createWidget(fixture.tenantId(), "Contact");
+        OffsetDateTime submittedAt = OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1);
+        jdbcTemplate.batchUpdate("""
+                INSERT INTO submissions (tenant_id, widget_id, payload, status, submitted_at)
+                VALUES (?, ?, ?::jsonb, 'received', ?)
+                """, new org.springframework.jdbc.core.BatchPreparedStatementSetter() {
+            @Override
+            public void setValues(java.sql.PreparedStatement statement, int index) throws java.sql.SQLException {
+                statement.setObject(1, fixture.tenantId());
+                statement.setObject(2, widgetId);
+                statement.setString(3, "{\"email\":\"batch-" + index + "@example.test\",\"message\":\"Batch row\"}");
+                statement.setObject(4, submittedAt);
+            }
+
+            @Override
+            public int getBatchSize() {
+                return 502;
+            }
+        });
+
+        LeadFilters filters = new LeadFilters("", widgetId, LocalDate.now(ZoneOffset.UTC).minusDays(1),
+                LocalDate.now(ZoneOffset.UTC), "", "", "", "", "DESC");
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        leadManagementService.exportCsv(fixture.userId(), fixture.session(), filters).writeTo(output);
+
+        String csv = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(csv.lines().count()).isEqualTo(503);
+        assertThat(csv).contains("batch-0@example.test", "batch-501@example.test");
     }
 
     @Test

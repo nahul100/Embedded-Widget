@@ -52,7 +52,7 @@ public class LeadDashboardController {
     public String leads(
             @AuthenticationPrincipal PlatformUserPrincipal principal,
             HttpSession session,
-            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) UUID widgetId,
@@ -68,7 +68,7 @@ public class LeadDashboardController {
                 search, widgetId, fromDate, toDate, submissionStatus, category, priority, analysisStatus, sort)
                 .normalized();
         LeadPage leadPage = leadManagementService.getLeads(
-                principal.getUserId(), session, filters, page, size);
+                principal.getUserId(), session, filters, cursor, size);
         addFilterOptions(principal.getUserId(), session, model);
         model.addAttribute("filters", filters);
         model.addAttribute("leadPage", leadPage);
@@ -125,7 +125,7 @@ public class LeadDashboardController {
                 "", null, analytics.fromDate(), analytics.toDate(),
                 "", "", "", "", "DESC");
         LeadPage recentLeads = leadManagementService.getLeads(
-                principal.getUserId(), session, recentFilters, 0, 10);
+                principal.getUserId(), session, recentFilters, null, 10);
         model.addAttribute("analytics", analytics);
         model.addAttribute("recentLeads", recentLeads.leads());
         return "leads/analytics";
