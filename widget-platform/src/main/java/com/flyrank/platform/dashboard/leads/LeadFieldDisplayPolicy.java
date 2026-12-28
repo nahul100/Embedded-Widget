@@ -1,6 +1,7 @@
 package com.flyrank.platform.dashboard.leads;
 
 import java.util.Locale;
+import java.util.List;
 import java.util.Set;
 
 import org.springframework.stereotype.Component;
@@ -8,7 +9,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class LeadFieldDisplayPolicy {
 
-    private static final Set<String> APPROVED_FIELDS = Set.of(
+    private static final List<String> APPROVED_FIELDS = List.of(
             "name",
             "fullname",
             "displayname",
@@ -31,6 +32,12 @@ public class LeadFieldDisplayPolicy {
             "inquiry",
             "enquiry",
             "comments");
+
+    private static final List<String> SEARCHABLE_PAYLOAD_FIELDS = List.of(
+            "name", "fullName", "displayName", "customerName", "firstName", "lastName",
+            "email", "emailAddress", "phone", "phoneNumber", "phone_number", "telephone",
+            "mobileNumber", "mobile_number", "mobile", "contactNumber", "company",
+            "organization", "subject", "message", "details", "inquiry", "enquiry", "comments");
 
     private static final Set<String> EXCLUDED_MARKERS = Set.of(
             "password",
@@ -82,6 +89,10 @@ public class LeadFieldDisplayPolicy {
             return false;
         }
         return APPROVED_FIELDS.contains(normalized);
+    }
+
+    public static List<String> searchablePayloadFields() {
+        return SEARCHABLE_PAYLOAD_FIELDS;
     }
 
     public String normalize(String rawFieldName) {

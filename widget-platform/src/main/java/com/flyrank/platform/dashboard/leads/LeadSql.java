@@ -1,6 +1,7 @@
 package com.flyrank.platform.dashboard.leads;
 
 import java.time.ZoneOffset;
+import java.util.stream.Collectors;
 import java.util.UUID;
 
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -15,7 +16,7 @@ final class LeadSql {
                 .addValue("tenantId", tenantId)
                 .addValue("fromInclusive", filters.fromDate().atStartOfDay().atOffset(ZoneOffset.UTC))
                 .addValue("toExclusive", filters.toDate().plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC))
-                .addValue("search", "%" + filters.search() + "%")
+                .addValue("search", "%" + escapeLike(filters.search()) + "%")
                 .addValue("widgetId", filters.widgetId())
                 .addValue("submissionStatus", filters.submissionStatus())
                 .addValue("category", filters.category())
@@ -30,10 +31,14 @@ final class LeadSql {
                 AND s.submitted_at < :toExclusive
                 """);
         if (!filters.search().isEmpty()) {
-            where.append("""
-                    AND (s.payload::text ILIKE :search
-                         OR COALESCE(w.name, '') ILIKE :search)
-                    """);
+            String payloadMatches = LeadFieldDisplayPolicy.searchablePayloadFields().stream()
+                    .map(field -> "s.payload ->> '" + field + "' ILIKE :search ESCAPE E'\\\\'")
+                    .collect(Collectors.joining(" OR "));
+            where.append(" AND (COALESCE(w.name, '') ILIKE :search ESCAPE E'\\\\'")
+                    .append(" OR a.analysis_result ->> 'category' ILIKE :search ESCAPE E'\\\\'")
+                    .append(" OR a.analysis_result ->> 'intent' ILIKE :search ESCAPE E'\\\\'")
+                    .append(" OR a.analysis_result ->> 'summary' ILIKE :search ESCAPE E'\\\\'")
+                    .append(" OR (").append(payloadMatches).append("))");
         }
         if (filters.widgetId() != null) {
             where.append(" AND s.widget_id = :widgetId");
@@ -55,6 +60,12 @@ final class LeadSql {
             }
         }
         return where.toString();
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
     }
 
 }

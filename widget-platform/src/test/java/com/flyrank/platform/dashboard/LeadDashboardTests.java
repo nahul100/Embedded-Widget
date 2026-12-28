@@ -228,6 +228,43 @@ class LeadDashboardTests {
     }
 
     @Test
+    void searchIncludesApprovedFieldsOnlyAndTreatsLikeWildcardsLiterally() {
+        Fixture fixture = fixture("Search tenant");
+        UUID widgetId = createWidget(fixture.tenantId(), "Searchable widget");
+        UUID approved = jdbcTemplate.queryForObject("""
+                INSERT INTO submissions (tenant_id, widget_id, payload, status)
+                VALUES (?, ?, ?::jsonb, 'received')
+                RETURNING id
+                """, UUID.class, fixture.tenantId(), widgetId,
+                """
+                {"email":"approved@example.test","message":"Needle in approved 100% text"}
+                """);
+        jdbcTemplate.update("""
+                INSERT INTO submissions (tenant_id, widget_id, payload, status)
+                VALUES (?, ?, ?::jsonb, 'received')
+                """, fixture.tenantId(), widgetId,
+                """
+                {"email":"other@example.test","message":"ordinary note",
+                 "private_note":"Needle in an unapproved field"}
+                """);
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+
+        LeadFilters unapprovedFieldSearch = new LeadFilters(
+                "Needle", widgetId, today.minusDays(1), today, "", "", "", "", "DESC");
+        LeadPage unapprovedResults = leadManagementService.getLeads(
+                fixture.userId(), fixture.session(), unapprovedFieldSearch, null, 20);
+        LeadFilters wildcardSearch = new LeadFilters(
+                "100%", widgetId, today.minusDays(1), today, "", "", "", "", "DESC");
+        LeadPage wildcardResults = leadManagementService.getLeads(
+                fixture.userId(), fixture.session(), wildcardSearch, null, 20);
+
+        assertThat(unapprovedResults.leads()).extracting(lead -> lead.id())
+                .containsExactly(approved);
+        assertThat(wildcardResults.leads()).extracting(lead -> lead.id())
+                .containsExactly(approved);
+    }
+
+    @Test
     void csvExportFetchesAcrossKeysetBatchesWithoutSkippingRows() throws Exception {
         Fixture fixture = fixture("CSV cursor tenant");
         UUID widgetId = createWidget(fixture.tenantId(), "Contact");
