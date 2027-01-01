@@ -32,12 +32,14 @@ dedicated database.
 
 - **Unit:** AI result normalization/validation, PII-aware enquiry extraction, model
   tokenizer and pricing snapshots, dashboard field-display policy, and PostgreSQL test
-  datasource allowlist/override protection.
+  datasource allowlist/override protection; correlation-ID filtering and bounded
+  submission, notification, and AI metrics.
 - **Integration:** Flyway-backed submission validation/idempotency and transactional
   outbox rollback; notification worker retry/concurrency; AI analysis, retries, budget
   reservations, recovery, fencing, heartbeat and historical backfill; dashboard
   tenant-scoped filters, cursor pagination, analytics, detail views and CSV; user
-  registration/onboarding, login/logout, widget management and public configuration.
+  registration/onboarding, login/logout, widget management and public configuration;
+  Actuator liveness/readiness, PostgreSQL health, and endpoint access restrictions.
 - **Security:** member/owner role checks, active-tenant selection, and tenant-scoped
   dashboard behavior. AI, email, and webhook providers are mocked in every integration
   test context.

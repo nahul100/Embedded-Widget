@@ -50,6 +50,12 @@ public class SecurityConfig {
             .csrf(csrf -> csrf.ignoringRequestMatchers("/public/v1/widgets/*/submissions"))
             .userDetailsService(userDetailsService)
             .authorizeHttpRequests(auth -> auth
+                .requestMatchers(
+                    "/actuator/health",
+                    "/actuator/health/liveness",
+                    "/actuator/health/readiness"
+                ).permitAll()
+                .requestMatchers("/actuator/**").authenticated()
                 .requestMatchers("/public/v1/widgets/**").permitAll()
                 .requestMatchers(
                     "/embed/widget.v1.js",

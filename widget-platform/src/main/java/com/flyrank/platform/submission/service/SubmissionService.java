@@ -3,6 +3,9 @@ package com.flyrank.platform.submission.service;
 import java.util.UUID;
 
 import org.hibernate.exception.ConstraintViolationException;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
@@ -25,21 +28,72 @@ public class SubmissionService {
     private final SubmissionPayloadValidator payloadValidator;
     private final SubmissionRateLimiter rateLimiter;
     private final SubmissionPersistenceService persistenceService;
+    private final MeterRegistry meterRegistry;
+    private final Counter acceptedSubmissions;
+    private final Counter replayedSubmissions;
+    private final Counter rejectedSubmissions;
+    private final Counter failedSubmissions;
 
     public SubmissionService(
             WidgetRepository widgetRepository,
             SubmissionRepository submissionRepository,
             SubmissionPayloadValidator payloadValidator,
             SubmissionRateLimiter rateLimiter,
-            SubmissionPersistenceService persistenceService) {
+            SubmissionPersistenceService persistenceService,
+            MeterRegistry meterRegistry) {
         this.widgetRepository = widgetRepository;
         this.submissionRepository = submissionRepository;
         this.payloadValidator = payloadValidator;
         this.rateLimiter = rateLimiter;
         this.persistenceService = persistenceService;
+        this.meterRegistry = meterRegistry;
+        this.acceptedSubmissions = submissionCounter(meterRegistry, "accepted");
+        this.replayedSubmissions = submissionCounter(meterRegistry, "replayed");
+        this.rejectedSubmissions = submissionCounter(meterRegistry, "rejected");
+        this.failedSubmissions = submissionCounter(meterRegistry, "error");
     }
 
     public SubmissionResult submit(
+            UUID publicId,
+            String idempotencyKey,
+            JsonNode payload,
+            String clientIp) {
+        Timer.Sample timer = Timer.start(meterRegistry);
+            String outcome = "error";
+        try {
+            SubmissionResult result = submitValidated(publicId, idempotencyKey, payload, clientIp);
+            if (result.replayed()) {
+                replayedSubmissions.increment();
+                outcome = "replayed";
+            } else {
+                acceptedSubmissions.increment();
+                outcome = "accepted";
+            }
+            return result;
+        } catch (RuntimeException exception) {
+            if (isRejectedSubmission(exception)) {
+                rejectedSubmissions.increment();
+                outcome = "rejected";
+            } else {
+                failedSubmissions.increment();
+            }
+            throw exception;
+        } finally {
+            timer.stop(Timer.builder("platform.submissions.duration")
+                    .tag("outcome", outcome)
+                    .register(meterRegistry));
+        }
+    }
+
+    private boolean isRejectedSubmission(RuntimeException exception) {
+        return exception instanceof SubmissionNotFoundException
+                || exception instanceof SubmissionConflictException
+                || exception instanceof SubmissionRateLimitExceededException
+                || exception instanceof SubmissionValidationException
+                || exception instanceof SpamSubmissionException;
+    }
+
+    private SubmissionResult submitValidated(
             UUID publicId,
             String idempotencyKey,
             JsonNode payload,
@@ -78,6 +132,13 @@ public class SubmissionService {
         } catch (WidgetUnavailableException exception) {
             throw new SubmissionNotFoundException();
         }
+    }
+
+    private Counter submissionCounter(MeterRegistry registry, String outcome) {
+        return Counter.builder("platform.submissions")
+                .description("Lead submissions by aggregate outcome")
+                .tag("outcome", outcome)
+                .register(registry);
     }
 
     private SubmissionResult existingResult(Submission existing, JsonNode normalizedPayload) {

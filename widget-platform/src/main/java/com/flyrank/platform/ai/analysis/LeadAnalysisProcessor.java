@@ -6,6 +6,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -20,7 +23,11 @@ public class LeadAnalysisProcessor {
     private final AIProvider aiProvider;
     private final AnalysisResultValidator resultValidator;
     private final LeadAnalysisLeaseService leaseService;
+    private final MeterRegistry meterRegistry;
     private final long leaseHeartbeatMs;
+    private final Counter completedAnalyses;
+    private final Counter failedAnalyses;
+    private final Counter skippedAnalyses;
 
     public LeadAnalysisProcessor(
             LeadAnalysisPreparationService preparationService,
@@ -28,12 +35,17 @@ public class LeadAnalysisProcessor {
             AIProvider aiProvider,
             AnalysisResultValidator resultValidator,
             LeadAnalysisLeaseService leaseService,
+            MeterRegistry meterRegistry,
             @Value("${app.ai.lease-heartbeat-ms:30000}") long leaseHeartbeatMs) {
         this.preparationService = preparationService;
         this.statusService = statusService;
         this.aiProvider = aiProvider;
         this.resultValidator = resultValidator;
         this.leaseService = leaseService;
+        this.meterRegistry = meterRegistry;
+        this.completedAnalyses = analysisCounter(meterRegistry, "success");
+        this.failedAnalyses = analysisCounter(meterRegistry, "failure");
+        this.skippedAnalyses = analysisCounter(meterRegistry, "skipped");
         if (leaseHeartbeatMs < 1) {
             throw new IllegalArgumentException("AI lease heartbeat interval must be positive");
         }
@@ -41,6 +53,8 @@ public class LeadAnalysisProcessor {
     }
 
     public void process(ClaimedLeadAnalysis job) {
+        Timer.Sample timer = Timer.start(meterRegistry);
+        String outcome = "failure";
         PreparedLeadAnalysis prepared = null;
         AIResponse response = null;
         BigDecimal actualCost = null;
@@ -49,6 +63,8 @@ public class LeadAnalysisProcessor {
         try {
             prepared = preparationService.prepare(job);
             if (prepared == null) {
+                skippedAnalyses.increment();
+                outcome = "skipped";
                 return;
             }
 
@@ -72,7 +88,10 @@ public class LeadAnalysisProcessor {
                     response.inputTokens(),
                     response.outputTokens(),
                     actualCost);
+            completedAnalyses.increment();
+            outcome = "success";
         } catch (Exception exception) {
+            failedAnalyses.increment();
             statusService.fail(
                     job,
                     prepared,
@@ -87,6 +106,16 @@ public class LeadAnalysisProcessor {
             if (heartbeatExecutor != null) {
                 heartbeatExecutor.shutdownNow();
             }
+            timer.stop(Timer.builder("platform.ai.analysis.duration")
+                    .tag("outcome", outcome)
+                    .register(meterRegistry));
         }
+    }
+
+    private Counter analysisCounter(MeterRegistry registry, String outcome) {
+        return Counter.builder("platform.ai.analysis")
+                .description("AI lead analysis outcomes")
+                .tag("outcome", outcome)
+                .register(registry);
     }
 }
