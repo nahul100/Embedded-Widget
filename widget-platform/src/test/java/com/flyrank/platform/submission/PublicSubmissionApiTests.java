@@ -52,6 +52,7 @@ import com.flyrank.platform.notification.EmailNotificationProvider;
 import com.flyrank.platform.notification.NotificationOutbox;
 import com.flyrank.platform.notification.NotificationOutboxClaimService;
 import com.flyrank.platform.notification.NotificationOutboxRepository;
+import com.flyrank.platform.notification.NotificationOutboxStatusService;
 import com.flyrank.platform.notification.NotificationOutboxWorker;
 import com.flyrank.platform.notification.WebhookNotificationProvider;
 import com.flyrank.platform.submission.service.SubmissionPayloadValidator;
@@ -101,6 +102,9 @@ class PublicSubmissionApiTests {
 
     @Autowired
     private NotificationOutboxClaimService notificationOutboxClaimService;
+
+    @Autowired
+    private NotificationOutboxStatusService notificationOutboxStatusService;
 
     @Autowired
     private NotificationOutboxRepository notificationOutboxRepository;
@@ -270,6 +274,69 @@ class PublicSubmissionApiTests {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT attempts FROM notification_outbox WHERE id = ?", Integer.class, outboxId))
                 .isEqualTo(2);
+    }
+
+    @Test
+    void staleNotificationAttemptCannotOverwriteTheCurrentLease() throws Exception {
+        Widget widget = createWidget();
+        UUID submissionId = responseSubmissionId(
+                submit(widget, "key-stale-worker", validPayload()).andExpect(status().isCreated()).andReturn());
+        UUID outboxId = outboxIdFor(submissionId);
+        var staleClaim = notificationOutboxClaimService.claimBatch().getFirst();
+        jdbcTemplate.update("""
+                UPDATE notification_outbox
+                SET updated_at = CURRENT_TIMESTAMP - INTERVAL '1 hour'
+                WHERE id = ?
+                """, outboxId);
+
+        var currentClaim = notificationOutboxClaimService.claimBatch().getFirst();
+
+        assertThat(currentClaim.attempts()).isEqualTo(staleClaim.attempts() + 1);
+        assertThatThrownBy(() -> notificationOutboxStatusService.markSent(staleClaim))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("claim was lost");
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> staleFailure = executor.submit(() -> {
+                ready.countDown();
+                awaitStatusRace(start);
+                try {
+                    notificationOutboxStatusService.markFailed(
+                            staleClaim, new IllegalStateException("stale worker"));
+                    return false;
+                } catch (IllegalStateException exception) {
+                    if (!exception.getMessage().contains("claim was lost")) {
+                        throw exception;
+                    }
+                    return true;
+                }
+            });
+            Future<?> currentSuccess = executor.submit(() -> {
+                ready.countDown();
+                awaitStatusRace(start);
+                notificationOutboxStatusService.markSent(currentClaim);
+                return null;
+            });
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            currentSuccess.get(5, TimeUnit.SECONDS);
+            assertThat(staleFailure.get(5, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM notification_outbox WHERE id = ?", String.class, outboxId))
+                .isEqualTo("sent");
+    }
+
+    private void awaitStatusRace(CountDownLatch start) throws InterruptedException {
+        if (!start.await(5, TimeUnit.SECONDS)) {
+            throw new AssertionError("Timed out waiting to race notification status updates");
+        }
     }
 
     @Test

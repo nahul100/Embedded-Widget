@@ -24,8 +24,11 @@ import com.flyrank.platform.support.TestPostgresDatabaseInitializer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.hamcrest.Matchers.containsString;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -101,6 +104,33 @@ class WidgetPlatformApplicationTests {
 				.andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
 						.header().string(CorrelationIdFilter.HEADER_NAME, matchesPattern(
 								"[0-9a-fA-F-]{36}")));
+	}
+
+	@Test
+	void securityHeadersArePresentOnResponses() throws Exception {
+		mockMvc.perform(get("/actuator/health/liveness"))
+				.andExpect(status().isOk())
+				.andExpect(header().string("X-Content-Type-Options", "nosniff"))
+				.andExpect(header().string("X-Frame-Options", "DENY"))
+				.andExpect(header().string("Referrer-Policy", "strict-origin-when-cross-origin"))
+				.andExpect(header().string("Permissions-Policy", "camera=(), microphone=(), geolocation=()"))
+				.andExpect(header().string("Content-Security-Policy",
+						containsString("style-src 'self' 'unsafe-inline'")));
+	}
+
+	@Test
+	void corsIsLimitedToPublicWidgetRoutesWithoutCredentials() throws Exception {
+		mockMvc.perform(options("/public/v1/widgets/{id}/config", java.util.UUID.randomUUID())
+				.header("Origin", "https://customer.example")
+				.header("Access-Control-Request-Method", "GET"))
+				.andExpect(status().isOk())
+				.andExpect(header().string("Access-Control-Allow-Origin", "https://customer.example"))
+				.andExpect(header().doesNotExist("Access-Control-Allow-Credentials"));
+
+		mockMvc.perform(options("/api/owner/widgets")
+				.header("Origin", "https://attacker.example")
+				.header("Access-Control-Request-Method", "POST"))
+				.andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
 	}
 
 }

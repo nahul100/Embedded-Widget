@@ -33,8 +33,8 @@ public class NotificationOutboxStatusService {
                 UPDATE notification_outbox
                 SET status = 'sent', sent_at = CURRENT_TIMESTAMP,
                     last_error = NULL, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND status = 'processing'
-                """, notification.id());
+                WHERE id = ? AND status = 'processing' AND attempts = ?
+                """, notification.id(), notification.attempts());
         requireClaimedRow(updated);
     }
 
@@ -47,12 +47,13 @@ public class NotificationOutboxStatusService {
                 UPDATE notification_outbox
                 SET status = ?, available_at = CURRENT_TIMESTAMP + (? * INTERVAL '1 second'),
                     last_error = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND status = 'processing'
+                WHERE id = ? AND status = 'processing' AND attempts = ?
                 """,
                 terminal ? "failed" : "pending",
                 delaySeconds,
                 safeError,
-                notification.id());
+                notification.id(),
+                notification.attempts());
         requireClaimedRow(updated);
     }
 

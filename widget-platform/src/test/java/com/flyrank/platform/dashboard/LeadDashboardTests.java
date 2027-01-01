@@ -53,6 +53,7 @@ import com.flyrank.platform.user.PlatformUserRepository;
 import com.flyrank.platform.support.TestPostgresDatabaseInitializer;
 
 @SpringBootTest(properties = {
+        "spring.jpa.open-in-view=false",
         "app.ai.poll-interval-ms=3600000",
         "app.notifications.poll-interval-ms=3600000"
 })

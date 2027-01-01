@@ -133,9 +133,10 @@ class PlatformWorkflowIntegrationTests {
                         .redirectedUrl("/login?error"));
 
         MockHttpSession anonymousSession = new MockHttpSession();
-        String anonymousSessionId = anonymousSession.getId();
         MockHttpSession session = login(owner.email(), anonymousSession);
-        assertThat(session.getId()).isNotEqualTo(anonymousSessionId);
+        assertThat(session).isNotSameAs(anonymousSession);
+        assertThat(anonymousSession.isInvalid()).isTrue();
+        assertThat(session.getId()).isNotBlank();
         mockMvc.perform(get("/dashboard").session(session))
                 .andExpect(status().isOk());
 
@@ -212,7 +213,7 @@ class PlatformWorkflowIntegrationTests {
     @Test
     void memberCannotManageWidgetsAndCannotSelectAnotherTenantsOrganization() throws Exception {
         Owner owner = registerOwner();
-        String memberEmail = unique("member");
+        String memberEmail = unique("member") + "@example.test";
         userEmails.add(memberEmail);
         PlatformUser member = userRepository.saveAndFlush(
                 new PlatformUser(memberEmail, passwordEncoder.encode(PASSWORD), "Member User"));
@@ -239,7 +240,7 @@ class PlatformWorkflowIntegrationTests {
     }
 
     private Owner registerOwner() throws Exception {
-        String email = unique("owner");
+        String email = unique("owner") + "@example.test";
         String slug = unique("organization");
         userEmails.add(email);
         tenantSlugs.add(slug);

@@ -30,7 +30,15 @@ import tools.jackson.databind.ObjectMapper;
 public class LeadManagementService {
 
     private static final int EXPORT_BATCH_SIZE = 500;
-    private static final String LEAD_SELECT = """
+    private static final String LEAD_FROM = """
+            FROM submissions s
+            LEFT JOIN widgets w
+                ON w.tenant_id = s.tenant_id AND w.id = s.widget_id
+            LEFT JOIN lead_analysis a
+                ON a.tenant_id = s.tenant_id AND a.submission_id = s.id
+            """;
+
+    private static final String LEAD_SELECT_COLUMNS = """
             SELECT s.id, s.submitted_at, s.status AS submission_status,
                    s.widget_id, w.name AS widget_name,
                    COALESCE(s.payload ->> 'name',
@@ -48,14 +56,12 @@ public class LeadManagementService {
                    a.analysis_result ->> 'intent' AS intent,
                    a.analysis_result ->> 'summary' AS summary,
                    a.analysis_result ->> 'priority' AS priority,
-                   COALESCE(s.payload ->> 'message', s.payload ->> 'details', '') AS enquiry_text,
-                   s.payload::text AS payload_json
-            FROM submissions s
-            LEFT JOIN widgets w
-                ON w.tenant_id = s.tenant_id AND w.id = s.widget_id
-            LEFT JOIN lead_analysis a
-                ON a.tenant_id = s.tenant_id AND a.submission_id = s.id
+                   COALESCE(s.payload ->> 'message', s.payload ->> 'details', '') AS enquiry_text
             """;
+
+    private static final String LEAD_SELECT = LEAD_SELECT_COLUMNS + LEAD_FROM;
+    private static final String LEAD_DETAIL_SELECT = LEAD_SELECT_COLUMNS
+            + ", s.payload::text AS payload_json\n" + LEAD_FROM;
 
     private final TenantManagerAccessService accessService;
     private final NamedParameterJdbcTemplate jdbcTemplate;
@@ -156,7 +162,7 @@ public class LeadManagementService {
                 .addValue("tenantId", tenant.getId())
                 .addValue("submissionId", submissionId);
         LeadDetails lead = jdbcTemplate.query(
-                        LEAD_SELECT + " WHERE s.tenant_id = :tenantId AND s.id = :submissionId",
+                        LEAD_DETAIL_SELECT + " WHERE s.tenant_id = :tenantId AND s.id = :submissionId",
                         parameters,
                         resultSet -> resultSet.next()
                                 ? new LeadDetails(
