@@ -28,6 +28,7 @@ public class LeadAnalysisProcessor {
     private final Counter completedAnalyses;
     private final Counter failedAnalyses;
     private final Counter skippedAnalyses;
+    private final Counter statusFailureAnalyses;
 
     public LeadAnalysisProcessor(
             LeadAnalysisPreparationService preparationService,
@@ -46,6 +47,7 @@ public class LeadAnalysisProcessor {
         this.completedAnalyses = analysisCounter(meterRegistry, "success");
         this.failedAnalyses = analysisCounter(meterRegistry, "failure");
         this.skippedAnalyses = analysisCounter(meterRegistry, "skipped");
+        this.statusFailureAnalyses = analysisCounter(meterRegistry, "status_failure");
         if (leaseHeartbeatMs < 1) {
             throw new IllegalArgumentException("AI lease heartbeat interval must be positive");
         }
@@ -82,12 +84,17 @@ public class LeadAnalysisProcessor {
             response = aiProvider.analyze(prepared.request());
             actualCost = prepared.pricingSnapshot().estimate(response.inputTokens(), response.outputTokens());
             var safeResult = resultValidator.validate(response.result());
-            statusService.complete(
+            boolean statusUpdated = statusService.complete(
                     prepared,
                     safeResult,
                     response.inputTokens(),
                     response.outputTokens(),
                     actualCost);
+            if (!statusUpdated) {
+                statusFailureAnalyses.increment();
+                outcome = "status_failure";
+                return;
+            }
             completedAnalyses.increment();
             outcome = "success";
         } catch (Exception exception) {

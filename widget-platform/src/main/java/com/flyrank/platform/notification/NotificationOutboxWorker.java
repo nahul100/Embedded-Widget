@@ -56,18 +56,40 @@ public class NotificationOutboxWorker {
     private void deliverOne(ClaimedNotification notification) {
         Timer.Sample timer = Timer.start(meterRegistry);
         String outcome = "failure";
+        Exception deliveryFailure = null;
         try {
             ClaimedNotification details = claimService.loadDetails(notification);
             deliveryService.deliver(details);
-            statusService.markSent(notification);
             successfulDeliveries.increment();
             outcome = "success";
         } catch (Exception exception) {
+            deliveryFailure = exception;
             failedDeliveries.increment();
             LOGGER.warn("Notification event {} failed ({})",
                     notification.id(), exception.getClass().getSimpleName());
+        }
+
+        if (deliveryFailure == null) {
             try {
-                statusService.markFailed(notification, exception);
+                statusService.markSent(notification);
+            } catch (Exception statusException) {
+                outcome = "status_failure";
+                workerOutcome("status_failure").increment();
+                LOGGER.error("Notification event {} status update failed ({})",
+                        notification.id(), statusException.getClass().getSimpleName());
+                try {
+                    statusService.markFailed(notification, statusException);
+                    if (notification.attempts() < maxAttempts) {
+                        notificationRetries.increment();
+                    }
+                } catch (Exception failedStatusException) {
+                    LOGGER.error("Notification event {} status update failed ({})",
+                            notification.id(), failedStatusException.getClass().getSimpleName());
+                }
+            }
+        } else {
+            try {
+                statusService.markFailed(notification, deliveryFailure);
                 if (notification.attempts() < maxAttempts) {
                     notificationRetries.increment();
                     outcome = "retry";
@@ -78,11 +100,10 @@ public class NotificationOutboxWorker {
                 LOGGER.error("Notification event {} status update failed ({})",
                         notification.id(), statusException.getClass().getSimpleName());
             }
-        } finally {
-            timer.stop(Timer.builder("platform.notifications.delivery.duration")
-                    .tag("outcome", outcome)
-                    .register(meterRegistry));
         }
+        timer.stop(Timer.builder("platform.notifications.delivery.duration")
+                .tag("outcome", outcome)
+                .register(meterRegistry));
     }
 
     private Counter deliveryCounter(MeterRegistry registry, String outcome) {

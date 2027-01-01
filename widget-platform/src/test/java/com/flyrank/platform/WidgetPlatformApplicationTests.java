@@ -78,6 +78,9 @@ class WidgetPlatformApplicationTests {
 		mockMvc.perform(get("/actuator/metrics"))
 				.andExpect(status().is3xxRedirection());
 		mockMvc.perform(get("/actuator/metrics")
+				.with(SecurityMockMvcRequestPostProcessors.user("tenant-user").roles("USER")))
+				.andExpect(status().isForbidden());
+		mockMvc.perform(get("/actuator/metrics")
 				.with(SecurityMockMvcRequestPostProcessors.user("monitor").roles("MONITORING")))
 				.andExpect(status().isOk());
 		mockMvc.perform(get("/actuator/env"))

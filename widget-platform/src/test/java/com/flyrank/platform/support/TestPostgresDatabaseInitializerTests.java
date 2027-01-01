@@ -71,6 +71,32 @@ class TestPostgresDatabaseInitializerTests {
                 .hasMessageContaining("must target the same");
     }
 
+    @Test
+    void rejectsHikariJdbcUrlOutsideTheAllowlist() {
+        GenericApplicationContext context = contextWithProperties();
+        context.getEnvironment().getPropertySources().addFirst(
+                new SystemEnvironmentPropertySource("test-system-environment", Map.of(
+                        "SPRING_DATASOURCE_HIKARI_JDBC_URL",
+                        "jdbc:postgresql://production-db.local:5432/widget_platform")));
+
+        assertThatThrownBy(() -> initializer.initialize(context))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("spring.datasource.hikari.jdbc-url");
+    }
+
+    @Test
+    void rejectsJndiDatasourceOverride() {
+        GenericApplicationContext context = contextWithProperties();
+        context.getEnvironment().getPropertySources().addFirst(
+                new SystemEnvironmentPropertySource("test-system-environment", Map.of(
+                        "SPRING_DATASOURCE_JNDI_NAME",
+                        "java:comp/env/jdbc/production")));
+
+        assertThatThrownBy(() -> initializer.initialize(context))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("JNDI");
+    }
+
     private GenericApplicationContext contextWithProperties() {
         MockEnvironment environment = new MockEnvironment()
                 .withProperty("spring.datasource.url", TEST_URL)

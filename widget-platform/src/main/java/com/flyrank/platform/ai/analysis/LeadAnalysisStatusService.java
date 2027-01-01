@@ -36,7 +36,7 @@ public class LeadAnalysisStatusService {
     }
 
     @Transactional
-    public void complete(
+    public boolean complete(
             PreparedLeadAnalysis prepared,
             JsonNode result,
             int inputTokens,
@@ -53,7 +53,7 @@ public class LeadAnalysisStatusService {
                 prepared.job().tenantId(),
                 prepared.job().attempts());
         if (completed == 0) {
-            return;
+            return false;
         }
 
         jdbcTemplate.update("""
@@ -66,6 +66,7 @@ public class LeadAnalysisStatusService {
                 """,
                 inputTokens, outputTokens, actualCost, actualCost,
                 prepared.usageId(), prepared.job().tenantId());
+        return true;
     }
 
     @Transactional

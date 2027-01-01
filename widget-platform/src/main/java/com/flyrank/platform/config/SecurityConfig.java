@@ -55,7 +55,7 @@ public class SecurityConfig {
                     "/actuator/health/liveness",
                     "/actuator/health/readiness"
                 ).permitAll()
-                .requestMatchers("/actuator/**").authenticated()
+                .requestMatchers("/actuator/**").hasRole("MONITORING")
                 .requestMatchers("/public/v1/widgets/**").permitAll()
                 .requestMatchers(
                     "/embed/widget.v1.js",

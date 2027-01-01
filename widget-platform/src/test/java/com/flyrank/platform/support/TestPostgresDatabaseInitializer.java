@@ -29,7 +29,6 @@ public final class TestPostgresDatabaseInitializer
         if (flywayUrl == null || flywayUrl.isBlank()) {
             flywayUrl = datasourceUrl;
         }
-
         Set<String> allowedInstances = parseAllowedInstances(required(
                 environment.getProperty("app.test.database.allowed-instances"),
                 "TEST_DB_ALLOWED_INSTANCES"));
@@ -39,8 +38,36 @@ public final class TestPostgresDatabaseInitializer
 
         DatabaseTarget datasource = parseTarget(datasourceUrl, "spring.datasource.url");
         DatabaseTarget flyway = parseTarget(flywayUrl, "spring.flyway.url");
+        String hikariUrl = environment.getProperty("spring.datasource.hikari.jdbc-url");
+        DatabaseTarget hikari = null;
+        if (hikariUrl != null && !hikariUrl.isBlank()) {
+            hikari = parseTarget(hikariUrl.strip(), "spring.datasource.hikari.jdbc-url");
+        }
+        if (environment.getProperty("spring.datasource.jndi-name") != null
+                && !environment.getProperty("spring.datasource.jndi-name").isBlank()) {
+            throw new IllegalStateException(
+                    "JNDI datasources are not allowed in PostgreSQL integration tests");
+        }
+        String datasourceType = environment.getProperty("spring.datasource.type");
+        if (datasourceType != null && !datasourceType.isBlank()
+                && !"com.zaxxer.hikari.HikariDataSource".equals(datasourceType)) {
+            throw new IllegalStateException(
+                    "Only HikariDataSource is allowed in PostgreSQL integration tests");
+        }
+        String driverClassName = environment.getProperty("spring.datasource.driver-class-name");
+        if (driverClassName != null && !"org.postgresql.Driver".equals(driverClassName)) {
+            throw new IllegalStateException(
+                    "The PostgreSQL JDBC driver is required for integration tests");
+        }
         verifyAllowed(datasource, "spring.datasource.url", allowedInstances, allowedNames);
         verifyAllowed(flyway, "spring.flyway.url", allowedInstances, allowedNames);
+        if (hikari != null) {
+            verifyAllowed(hikari, "spring.datasource.hikari.jdbc-url", allowedInstances, allowedNames);
+            if (!datasource.equals(hikari)) {
+                throw new IllegalStateException(
+                        "spring.datasource.hikari.jdbc-url must target the same allowlisted test database");
+            }
+        }
         if (!datasource.equals(flyway)) {
             throw new IllegalStateException(
                     "spring.datasource.url and spring.flyway.url must target the same allowlisted test database");
