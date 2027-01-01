@@ -3,7 +3,9 @@ import { check } from 'k6';
 import {
   BASE_URL,
   activeWidgetId,
+  ensurePerformanceSafety,
   isJson,
+  recordCheck,
   recordResponse,
   requestParams,
   requireEnv,
@@ -20,7 +22,19 @@ if (CASE === 'inactive' || CASE === 'mix') {
   requireEnv('INACTIVE_WIDGET_PUBLIC_ID');
 }
 
+let safetyVerified = false;
+
 export default function () {
+  if (!safetyVerified) {
+    safetyVerified = ensurePerformanceSafety();
+    check(safetyVerified, {
+      'performance deployment confirms isolated database and tenant': (passed) => passed,
+    });
+    if (!safetyVerified) {
+      return;
+    }
+  }
+
   const missingId = '00000000-0000-4000-8000-000000000000';
   const selectedCase = CASE === 'mix'
     ? ['active', 'inactive', 'missing'][(__VU + __ITER) % 3]
@@ -36,7 +50,7 @@ export default function () {
   const route = `public_widget_config_${selectedCase}`;
   const response = http.get(
     `${BASE_URL}/public/v1/widgets/${encodeURIComponent(publicId)}/config`,
-    requestParams(route),
+    requestParams(route, {}, [expectedStatus]),
   );
   let shapeValid = selectedCase !== 'active';
   if (selectedCase === 'active' && response.status === 200 && isJson(response)) {
@@ -45,10 +59,10 @@ export default function () {
       && Array.isArray(config.fields)
       && config.fields.length > 0;
   }
-  const passed = response.status === expectedStatus && shapeValid;
-  recordResponse(response, passed, route);
+  recordResponse(response, route, [expectedStatus]);
   check(response, {
     [`${selectedCase} widget config returns ${expectedStatus}`]: (res) => res.status === expectedStatus,
     'active config contains title and fields': (res) => selectedCase !== 'active' || shapeValid,
   });
+  recordCheck(shapeValid, route);
 }

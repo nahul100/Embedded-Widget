@@ -13,9 +13,11 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 @Component
+@Profile("!performance")
 public class JavaHttpWebhookNotificationProvider implements WebhookNotificationProvider {
 
     private final HttpClient httpClient;

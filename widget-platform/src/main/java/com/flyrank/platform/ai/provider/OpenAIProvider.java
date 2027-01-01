@@ -8,12 +8,14 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
+@Profile("!performance")
 public class OpenAIProvider implements AIProvider {
 
     private static final String API_ENDPOINT = "https://api.openai.com/v1/chat/completions";

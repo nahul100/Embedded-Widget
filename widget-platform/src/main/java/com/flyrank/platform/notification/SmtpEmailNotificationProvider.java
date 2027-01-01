@@ -4,11 +4,13 @@ import java.util.List;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Component;
 
 @Component
+@Profile("!performance")
 public class SmtpEmailNotificationProvider implements EmailNotificationProvider {
 
     private final ObjectProvider<JavaMailSender> mailSenderProvider;

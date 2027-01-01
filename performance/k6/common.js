@@ -1,11 +1,30 @@
 import http from 'k6/http';
 import { Counter, Rate } from 'k6/metrics';
 
-export const requestErrors = new Rate('request_error_rate');
+export const httpStatusFailureRate = new Rate('http_status_failure_rate');
+export const customCheckFailureRate = new Rate('custom_check_failure_rate');
 export const timeoutRate = new Rate('http_timeout_rate');
 export const successfulSubmissionRate = new Rate('successful_submission_rate');
 export const createdSubmissions = new Counter('submission_created');
 export const replayedSubmissions = new Counter('submission_replayed');
+
+const ENDPOINTS = [
+  { name: 'widget_config', env: 'WIDGET_CONFIG' },
+  { name: 'lead_submission', env: 'SUBMISSION' },
+  { name: 'dashboard_auth', env: 'DASHBOARD_AUTH', setup: true },
+  { name: 'dashboard_home', env: 'DASHBOARD_HOME' },
+  { name: 'dashboard_leads', env: 'DASHBOARD_LEADS' },
+  { name: 'dashboard_analytics', env: 'DASHBOARD_ANALYTICS' },
+  { name: 'performance_safety', env: 'PERFORMANCE_SAFETY', setup: true },
+  { name: 'setup', env: 'SETUP', setup: true },
+];
+
+const SEARCHABLE_FIELDS = new Set([
+  'name', 'fullName', 'displayName', 'customerName', 'firstName', 'lastName',
+  'email', 'emailAddress', 'phone', 'phoneNumber', 'phone_number', 'telephone',
+  'mobileNumber', 'mobile_number', 'mobile', 'contactNumber', 'company',
+  'organization', 'subject', 'message', 'details', 'inquiry', 'enquiry', 'comments',
+]);
 
 export const BASE_URL = requiredEnv('PERF_BASE_URL').replace(/\/+$/, '');
 export const RUN_ID = (__ENV.PERF_RUN_ID || `perf-${Date.now()}`).replace(/[^A-Za-z0-9_-]/g, '-');
@@ -19,22 +38,28 @@ export const defaultHeaders = {
   Accept: 'application/json, text/html;q=0.9, */*;q=0.8',
 };
 
-const expectedStatuses = http.expectedStatuses(200, 201, 302, 303, 304, 404);
-
-export function requestParams(route, extra = {}) {
+export function requestParams(route, extra = {}, expectedStatuses = [200]) {
+  const endpoint = endpointFor(route);
   return {
-    headers: defaultHeaders,
-    tags: { route },
-    responseCallback: expectedStatuses,
-    timeout: __ENV.PERF_REQUEST_TIMEOUT || '15s',
     ...extra,
+    headers: extra.headers || defaultHeaders,
+    tags: { ...extra.tags, route, endpoint },
+    responseCallback: http.expectedStatuses(...expectedStatuses),
+    timeout: extra.timeout || __ENV.PERF_REQUEST_TIMEOUT || '15s',
   };
 }
 
-export function recordResponse(response, passed, route) {
+export function recordResponse(response, route, expectedStatuses = [200]) {
+  const tags = { endpoint: endpointFor(route), route };
+  const failed = Boolean(response.error_code) || !expectedStatuses.includes(response.status);
   const timedOut = response.error_code === 1050 || /timeout/i.test(response.error || '');
-  requestErrors.add(!passed, { route });
-  timeoutRate.add(timedOut, { route });
+  httpStatusFailureRate.add(failed, tags);
+  timeoutRate.add(timedOut, tags);
+  return !failed;
+}
+
+export function recordCheck(passed, route) {
+  customCheckFailureRate.add(!passed, { endpoint: endpointFor(route), route });
   return passed;
 }
 
@@ -46,15 +71,6 @@ export function requireEnv(name) {
   return value.trim();
 }
 
-export function requireSubmissionSafety() {
-  if (__ENV.PERF_AI_DISABLED !== 'YES') {
-    throw new Error('Set PERF_AI_DISABLED=YES only after disabling AI analysis for the performance tenant');
-  }
-  if (__ENV.PERF_EXTERNAL_SIDE_EFFECTS_SAFE !== 'YES') {
-    throw new Error('Set PERF_EXTERNAL_SIDE_EFFECTS_SAFE=YES only after email/webhook delivery is mocked or disabled');
-  }
-}
-
 export function scenarioOptions() {
   const profile = (__ENV.SCENARIO || 'smoke').toLowerCase();
   const ramp = duration(__ENV.RAMP_UP || '30s', 'RAMP_UP', 15 * 60 * 1000);
@@ -63,62 +79,133 @@ export function scenarioOptions() {
   const maxVus = integer(__ENV.MAX_VUS || String(Math.max(40, vus)), 'MAX_VUS', 1, 100);
   const spikeVus = integer(__ENV.SPIKE_VUS || String(Math.min(100, vus * 5)), 'SPIKE_VUS', 1, 100);
 
-  let stages;
+  let scenario;
   switch (profile) {
     case 'smoke':
-      stages = [{ target: 1, duration: '10s' }, { target: 0, duration: '5s' }];
+      scenario = {
+        executor: 'ramping-vus',
+        startVUs: 0,
+        stages: [{ target: 1, duration: '10s' }, { target: 0, duration: '5s' }],
+        gracefulRampDown: '10s',
+      };
       break;
     case 'load':
-      stages = [{ target: vus, duration: ramp }, { target: vus, duration: hold }, { target: 0, duration: ramp }];
+      scenario = {
+        executor: 'ramping-vus',
+        startVUs: 0,
+        stages: [{ target: vus, duration: ramp }, { target: vus, duration: hold }, { target: 0, duration: ramp }],
+        gracefulRampDown: '10s',
+      };
       break;
     case 'stress':
-      stages = [
-        { target: Math.max(1, Math.floor(maxVus / 2)), duration: ramp },
-        { target: maxVus, duration: ramp },
-        { target: 0, duration: ramp },
-      ];
+      scenario = {
+        executor: 'ramping-vus',
+        startVUs: 0,
+        stages: [
+          { target: Math.max(1, Math.floor(maxVus / 2)), duration: ramp },
+          { target: maxVus, duration: ramp },
+          { target: maxVus, duration: duration(__ENV.PEAK_DURATION || hold, 'PEAK_DURATION', 4 * 60 * 60 * 1000) },
+          { target: 0, duration: ramp },
+        ],
+        gracefulRampDown: '10s',
+      };
       break;
     case 'spike':
-      stages = [
-        { target: Math.max(1, Math.floor(vus / 5)), duration: '30s' },
-        { target: spikeVus, duration: '5s' },
-        { target: spikeVus, duration: '30s' },
-        { target: 0, duration: '10s' },
-      ];
+      scenario = {
+        executor: 'ramping-vus',
+        startVUs: 0,
+        stages: [
+          { target: Math.max(1, Math.floor(vus / 5)), duration: '30s' },
+          { target: spikeVus, duration: '5s' },
+          { target: spikeVus, duration: '30s' },
+          { target: 0, duration: '10s' },
+        ],
+        gracefulRampDown: '10s',
+      };
       break;
     case 'soak':
-      stages = [{ target: vus, duration: ramp }, { target: vus, duration: hold }, { target: 0, duration: ramp }];
+      scenario = {
+        executor: 'ramping-vus',
+        startVUs: 0,
+        stages: [{ target: vus, duration: ramp }, { target: vus, duration: hold }, { target: 0, duration: ramp }],
+        gracefulRampDown: '10s',
+      };
       break;
+    case 'arrival-rate': {
+      const startRate = integer(__ENV.ARRIVAL_START_RATE || '5', 'ARRIVAL_START_RATE', 1, 500);
+      const targetRate = integer(__ENV.ARRIVAL_RATE || '25', 'ARRIVAL_RATE', 1, 500);
+      const preAllocatedVUs = integer(__ENV.PREALLOCATED_VUS || '50', 'PREALLOCATED_VUS', 1, 500);
+      const arrivalMaxVUs = integer(
+        __ENV.ARRIVAL_MAX_VUS || String(Math.max(preAllocatedVUs, 100)),
+        'ARRIVAL_MAX_VUS',
+        preAllocatedVUs,
+        1000);
+      const timeUnit = __ENV.ARRIVAL_TIME_UNIT || '1s';
+      if (!/^[1-9][0-9]*(s|m)$/.test(timeUnit)) {
+        throw new Error('ARRIVAL_TIME_UNIT must be a positive number of seconds or minutes, such as 1s or 1m');
+      }
+      scenario = {
+        executor: 'ramping-arrival-rate',
+        startRate,
+        timeUnit,
+        stages: [
+          { target: targetRate, duration: ramp },
+          { target: targetRate, duration: hold },
+          { target: 0, duration: ramp },
+        ],
+        preAllocatedVUs,
+        maxVUs: arrivalMaxVUs,
+        gracefulStop: '10s',
+      };
+      break;
+    }
     default:
-      throw new Error(`Unknown SCENARIO '${profile}'. Use smoke, load, stress, spike, or soak.`);
+      throw new Error(`Unknown SCENARIO '${profile}'. Use smoke, load, stress, spike, soak, or arrival-rate.`);
   }
 
-  const p95 = positiveNumber(__ENV.TARGET_P95_MS || '500', 'TARGET_P95_MS');
-  const p90 = positiveNumber(__ENV.TARGET_P90_MS || '400', 'TARGET_P90_MS');
-  const p50 = positiveNumber(__ENV.TARGET_P50_MS || '250', 'TARGET_P50_MS');
-  const maxErrorRate = rateLimit(__ENV.TARGET_ERROR_RATE || '0.01', 'TARGET_ERROR_RATE');
+  const defaultP95 = __ENV.TARGET_P95_MS || '500';
+  const defaultP90 = __ENV.TARGET_P90_MS || '400';
+  const defaultP50 = __ENV.TARGET_P50_MS || '250';
+  const maxErrorRate = rateLimit(__ENV.TARGET_HTTP_FAILURE_RATE || '0.01', 'TARGET_HTTP_FAILURE_RATE');
+  const maxCheckFailureRate = rateLimit(__ENV.TARGET_CHECK_FAILURE_RATE || '0.01', 'TARGET_CHECK_FAILURE_RATE');
   const maxTimeoutRate = rateLimit(__ENV.TARGET_TIMEOUT_RATE || '0.001', 'TARGET_TIMEOUT_RATE');
   const minCheckRate = rateLimit(__ENV.TARGET_CHECK_RATE || '0.99', 'TARGET_CHECK_RATE');
-  const minRps = positiveNumber(__ENV.MIN_REQUESTS_PER_SECOND || '0', 'MIN_REQUESTS_PER_SECOND', true);
 
   const thresholds = {
-    http_req_duration: [`p(50)<${p50}`, `p(90)<${p90}`, `p(95)<${p95}`],
-    request_error_rate: [`rate<${maxErrorRate}`],
-    http_timeout_rate: [`rate<${maxTimeoutRate}`],
+    http_status_failure_rate: [`rate<${maxErrorRate}`],
+    custom_check_failure_rate: [`rate<${maxCheckFailureRate}`],
     checks: [`rate>${minCheckRate}`],
   };
-  if (minRps > 0) {
-    thresholds.http_reqs = [`rate>${minRps}`];
+  for (const endpoint of ENDPOINTS) {
+    const p50 = positiveNumber(__ENV[`TARGET_${endpoint.env}_P50_MS`] || defaultP50, `TARGET_${endpoint.env}_P50_MS`);
+    const p90 = positiveNumber(__ENV[`TARGET_${endpoint.env}_P90_MS`] || defaultP90, `TARGET_${endpoint.env}_P90_MS`);
+    const p95 = positiveNumber(__ENV[`TARGET_${endpoint.env}_P95_MS`] || defaultP95, `TARGET_${endpoint.env}_P95_MS`);
+    const endpointErrorRate = rateLimit(
+      __ENV[`TARGET_${endpoint.env}_HTTP_FAILURE_RATE`] || String(maxErrorRate),
+      `TARGET_${endpoint.env}_HTTP_FAILURE_RATE`);
+    const endpointCheckRate = rateLimit(
+      __ENV[`TARGET_${endpoint.env}_CHECK_FAILURE_RATE`] || String(maxCheckFailureRate),
+      `TARGET_${endpoint.env}_CHECK_FAILURE_RATE`);
+    const endpointTimeoutRate = rateLimit(
+      __ENV[`TARGET_${endpoint.env}_TIMEOUT_RATE`] || String(maxTimeoutRate),
+      `TARGET_${endpoint.env}_TIMEOUT_RATE`);
+    thresholds[`http_req_duration{endpoint:${endpoint.name}}`] = [
+      `p(50)<${p50}`, `p(90)<${p90}`, `p(95)<${p95}`,
+    ];
+    thresholds[`http_status_failure_rate{endpoint:${endpoint.name}}`] = [`rate<${endpointErrorRate}`];
+    thresholds[`custom_check_failure_rate{endpoint:${endpoint.name}}`] = [`rate<${endpointCheckRate}`];
+    thresholds[`http_timeout_rate{endpoint:${endpoint.name}}`] = [`rate<${endpointTimeoutRate}`];
+    if (!endpoint.setup) {
+      const minRps = positiveNumber(__ENV[`MIN_RPS_${endpoint.env}`] || '0', `MIN_RPS_${endpoint.env}`, true);
+      if (minRps > 0) {
+        thresholds[`http_reqs{endpoint:${endpoint.name}}`] = [`rate>${minRps}`];
+      }
+    }
   }
 
   return {
     scenarios: {
-      performance: {
-        executor: 'ramping-vus',
-        startVUs: 0,
-        stages,
-        gracefulRampDown: '10s',
-      },
+      performance: scenario,
     },
     thresholds,
     summaryTrendStats: ['avg', 'min', 'max', 'med', 'p(50)', 'p(90)', 'p(95)'],
@@ -126,12 +213,40 @@ export function scenarioOptions() {
   };
 }
 
+export function ensurePerformanceSafety() {
+  const expectedTenantId = requireEnv('PERF_TEST_TENANT_ID').toLowerCase();
+  const expectedWidgetId = activeWidgetId().toLowerCase();
+  const route = 'performance_safety';
+  const response = http.get(
+    `${BASE_URL}/internal/performance/safety`,
+    requestParams(route),
+  );
+  const report = response.status === 200 && isJson(response) ? response.json() : null;
+  const passed = Boolean(report)
+    && report.environment === 'dedicated-test'
+    && report.databaseVerified === true
+    && report.tenantVerified === true
+    && report.externalProvidersMocked === true
+    && typeof report.databaseName === 'string'
+    && /(?:perf|performance)/i.test(report.databaseName)
+    && typeof report.databaseServerAddress === 'string'
+    && typeof report.tenantId === 'string'
+    && report.tenantId.toLowerCase() === expectedTenantId
+    && typeof report.tenantSlug === 'string'
+    && report.tenantSlug.startsWith('perf-')
+    && typeof report.widgetPublicId === 'string'
+    && report.widgetPublicId.toLowerCase() === expectedWidgetId
+    && (report.aiEnabled === false || report.mockAiProcessingEnabled === true);
+  recordResponse(response, route);
+  recordCheck(passed, route);
+  return passed;
+}
+
 export function activeWidgetId() {
   return requireEnv('WIDGET_PUBLIC_ID');
 }
 
-export function fetchWidgetConfig(publicId) {
-  const route = 'public_widget_config';
+export function fetchWidgetConfig(publicId, route = 'public_widget_config') {
   const response = http.get(
     `${BASE_URL}/public/v1/widgets/${encodeURIComponent(publicId)}/config`,
     requestParams(route),
@@ -141,7 +256,8 @@ export function fetchWidgetConfig(publicId) {
     && parsed
     && Array.isArray(parsed.fields)
     && parsed.fields.length > 0;
-  recordResponse(response, Boolean(passed), route);
+  recordResponse(response, route);
+  recordCheck(Boolean(passed), route);
   return passed ? response.json() : null;
 }
 
@@ -152,9 +268,6 @@ export function syntheticPayload(config, iteration = __ITER) {
   const sequence = `${RUN_ID}-${__VU}-${iteration}`;
   const payload = {};
   for (const field of config.fields) {
-    if (!field.required) {
-      continue;
-    }
     const name = String(field.name);
     const normalized = name.toLowerCase();
     switch (field.type) {
@@ -189,25 +302,38 @@ export function syntheticPayload(config, iteration = __ITER) {
   return payload;
 }
 
-export function submitLead(publicId, payload, idempotencyKey) {
-  const route = 'public_lead_submission';
+export function searchableLeadTerm(config, payload) {
+  const field = config.fields.find((candidate) =>
+    SEARCHABLE_FIELDS.has(candidate.name)
+      && typeof payload[candidate.name] === 'string'
+      && payload[candidate.name].length > 0);
+  if (!field) {
+    throw new Error('Performance widget must include a configured searchable field from the dashboard field policy');
+  }
+  return payload[field.name];
+}
+
+export function submitLead(publicId, payload, idempotencyKey, route = 'public_lead_submission') {
   const response = http.post(
     `${BASE_URL}/public/v1/widgets/${encodeURIComponent(publicId)}/submissions`,
     JSON.stringify(payload),
     requestParams(route, {
       headers: { ...defaultHeaders, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
-    }),
+    }, [201]),
   );
   const parsed = isJson(response) ? response.json() : null;
-  const passed = response.status === 201
-    && parsed
+  const shapeValid = parsed
     && typeof parsed.id === 'string'
     && parsed.status === 'RECEIVED'
     && typeof parsed.submittedAt === 'string';
-  recordResponse(response, Boolean(passed), route);
-  successfulSubmissionRate.add(Boolean(passed), { route, result: 'created' });
-  if (passed) {
-    createdSubmissions.add(1, { route });
+  const passed = response.status === 201 && Boolean(shapeValid);
+  recordResponse(response, route, [201]);
+  if (endpointFor(route) === 'lead_submission') {
+    const tags = { endpoint: 'lead_submission', route };
+    successfulSubmissionRate.add(Boolean(passed), { ...tags, result: 'created' });
+    if (passed) {
+      createdSubmissions.add(1, tags);
+    }
   }
   return { response, parsed, passed };
 }
@@ -219,20 +345,66 @@ export function replayLead(publicId, payload, idempotencyKey, expectedId) {
     JSON.stringify(payload),
     requestParams(route, {
       headers: { ...defaultHeaders, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
-    }),
+    }, [200]),
   );
   const parsed = isJson(response) ? response.json() : null;
-  const passed = response.status === 200
-    && parsed
+  const shapeValid = parsed
     && parsed.id === expectedId
     && parsed.status === 'RECEIVED'
     && typeof parsed.submittedAt === 'string';
-  recordResponse(response, Boolean(passed), route);
-  successfulSubmissionRate.add(Boolean(passed), { route, result: 'replay' });
-  if (passed) {
-    replayedSubmissions.add(1, { route });
+  const passed = response.status === 200 && Boolean(shapeValid);
+  recordResponse(response, route, [200]);
+  if (endpointFor(route) === 'lead_submission') {
+    const tags = { endpoint: 'lead_submission', route };
+    successfulSubmissionRate.add(Boolean(passed), { ...tags, result: 'replay' });
+    if (passed) {
+      replayedSubmissions.add(1, tags);
+    }
   }
   return passed;
+}
+
+export function submitConcurrentDuplicates(publicId, payload, idempotencyKey, requestCount) {
+  const route = 'public_lead_submission_concurrent_duplicate';
+  const url = `${BASE_URL}/public/v1/widgets/${encodeURIComponent(publicId)}/submissions`;
+  const body = JSON.stringify(payload);
+  const requests = Array.from({ length: requestCount }, () => ({
+    method: 'POST',
+    url,
+    body,
+    params: requestParams(route, {
+      headers: { ...defaultHeaders, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+    }, [200, 201]),
+  }));
+  const responses = http.batch(requests);
+  const parsedResponses = responses.map((response) => {
+    recordResponse(response, route, [200, 201]);
+    const parsed = isJson(response) ? response.json() : null;
+    const shapeValid = parsed
+      && typeof parsed.id === 'string'
+      && parsed.status === 'RECEIVED'
+      && typeof parsed.submittedAt === 'string';
+    if (response.status === 201 && shapeValid) {
+      createdSubmissions.add(1, { route });
+    } else if (response.status === 200 && shapeValid) {
+      replayedSubmissions.add(1, { route });
+    }
+    const responsePassed = [200, 201].includes(response.status) && Boolean(shapeValid);
+    successfulSubmissionRate.add(responsePassed, {
+      endpoint: 'lead_submission',
+      route,
+      result: response.status === 201 ? 'created' : 'replay',
+    });
+    return { status: response.status, parsed, shapeValid: Boolean(shapeValid) };
+  });
+  const created = parsedResponses.filter((item) => item.status === 201);
+  const replays = parsedResponses.filter((item) => item.status === 200);
+  const sameSubmission = parsedResponses.length === requestCount
+    && created.length === 1
+    && parsedResponses.every((item) => item.shapeValid && item.parsed.id === created[0].parsed.id);
+  const passed = created.length === 1 && replays.length === requestCount - 1 && sameSubmission;
+  recordCheck(passed, route);
+  return { passed, submissionId: created[0]?.parsed.id };
 }
 
 export function ensureDashboardSession() {
@@ -242,7 +414,8 @@ export function ensureDashboardSession() {
   const loginPage = http.get(`${BASE_URL}/login`, requestParams('dashboard_login_page'));
   const csrf = loginPage.status === 200 ? csrfToken(loginPage.body) : null;
   const loginPagePassed = loginPage.status === 200 && Boolean(csrf);
-  recordResponse(loginPage, loginPagePassed, 'dashboard_login_page');
+  recordResponse(loginPage, 'dashboard_login_page');
+  recordCheck(loginPagePassed, 'dashboard_login_page');
   if (!loginPagePassed) {
     return false;
   }
@@ -250,34 +423,38 @@ export function ensureDashboardSession() {
   const login = http.post(
     `${BASE_URL}/login`,
     { email, password, _csrf: csrf },
-    requestParams('dashboard_login', { redirects: 5 }),
+    requestParams('dashboard_login', { redirects: 5 }, [200, 302, 303]),
   );
   const loginPassed = login.status === 200 && login.url.includes('/dashboard');
-  recordResponse(login, loginPassed, 'dashboard_login');
+  recordResponse(login, 'dashboard_login', [200, 302, 303]);
+  recordCheck(loginPassed, 'dashboard_login');
   if (!loginPassed) {
     return false;
   }
 
   const refreshedLoginPage = http.get(`${BASE_URL}/login`, requestParams('dashboard_csrf_refresh'));
   const tenantCsrf = refreshedLoginPage.status === 200 ? csrfToken(refreshedLoginPage.body) : null;
-  recordResponse(refreshedLoginPage, Boolean(tenantCsrf), 'dashboard_csrf_refresh');
+  recordResponse(refreshedLoginPage, 'dashboard_csrf_refresh');
+  recordCheck(Boolean(tenantCsrf), 'dashboard_csrf_refresh');
   if (!tenantCsrf) {
     return false;
   }
   const selectedTenant = http.post(
     `${BASE_URL}/tenant/select`,
     { tenantId, _csrf: tenantCsrf },
-    requestParams('dashboard_select_tenant', { redirects: 5 }),
+    requestParams('dashboard_select_tenant', { redirects: 5 }, [200, 302, 303]),
   );
   const selectionPassed = selectedTenant.status === 200 && selectedTenant.url.includes('/dashboard');
-  recordResponse(selectedTenant, selectionPassed, 'dashboard_select_tenant');
+  recordResponse(selectedTenant, 'dashboard_select_tenant', [200, 302, 303]);
+  recordCheck(selectionPassed, 'dashboard_select_tenant');
   return selectionPassed;
 }
 
 export function dashboardGet(path, route, params = {}) {
   const response = http.get(`${BASE_URL}${path}`, requestParams(route, params));
   const passed = response.status === 200 && !response.url.includes('/login');
-  recordResponse(response, passed, route);
+  recordResponse(response, route);
+  recordCheck(passed, route);
   return response;
 }
 
@@ -296,6 +473,36 @@ function csrfToken(html) {
   const match = html.match(/name=["']_csrf["'][^>]*value=["']([^"']+)["']/i)
     || html.match(/value=["']([^"']+)["'][^>]*name=["']_csrf["']/i);
   return match ? match[1] : null;
+}
+
+function endpointFor(route) {
+  if (route.startsWith('setup_') || route === 'dashboard_seed_submission') {
+    return 'setup';
+  }
+  if (route.startsWith('performance_safety')) {
+    return 'performance_safety';
+  }
+  if (route.startsWith('public_widget_config') || route.startsWith('e2e_public_widget_config')) {
+    return 'widget_config';
+  }
+  if (route.startsWith('public_lead_submission')) {
+    return 'lead_submission';
+  }
+  if (route.startsWith('dashboard_login')
+      || route.startsWith('dashboard_csrf')
+      || route.startsWith('dashboard_select_tenant')) {
+    return 'dashboard_auth';
+  }
+  if (route.includes('dashboard_home')) {
+    return 'dashboard_home';
+  }
+  if (route.includes('dashboard_lead_list') || route.includes('dashboard_leads')) {
+    return 'dashboard_leads';
+  }
+  if (route.includes('dashboard_analytics')) {
+    return 'dashboard_analytics';
+  }
+  return 'setup';
 }
 
 function validateTarget(baseUrl) {
