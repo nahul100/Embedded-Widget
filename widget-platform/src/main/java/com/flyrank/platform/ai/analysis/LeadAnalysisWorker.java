@@ -4,10 +4,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
+@ConditionalOnProperty(name = "app.ai.worker.enabled", havingValue = "true", matchIfMissing = true)
 public class LeadAnalysisWorker {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(LeadAnalysisWorker.class);

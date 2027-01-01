@@ -36,3 +36,10 @@ The widget is delivered as a script, not an iframe. The application sends a rest
 ## Monitoring endpoints
 
 `/actuator/health` and its liveness/readiness routes expose status only. Other exposed Actuator endpoints require `ROLE_MONITORING`; do not grant that role to ordinary dashboard users.
+
+## Operations
+
+- [Production deployment guide](./docs/PRODUCTION-DEPLOYMENT.md)
+- [Deployment verification checklist](./docs/DEPLOYMENT-CHECKLIST.md)
+- [Rollback guide](./docs/ROLLBACK-GUIDE.md)
+- [PostgreSQL backup and recovery guide](./docs/POSTGRES-BACKUP-RECOVERY.md)

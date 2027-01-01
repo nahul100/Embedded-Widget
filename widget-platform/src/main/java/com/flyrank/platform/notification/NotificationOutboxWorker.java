@@ -6,10 +6,12 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
+@ConditionalOnProperty(name = "app.notifications.worker.enabled", havingValue = "true", matchIfMissing = true)
 public class NotificationOutboxWorker {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(NotificationOutboxWorker.class);
